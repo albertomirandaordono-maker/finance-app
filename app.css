@@ -278,6 +278,10 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .cmp-name .ci{width:16px;height:16px;color:var(--mute)}
 .s-savings{fill:var(--s-savings);background:var(--s-savings)}
 .chart .ln.s-savings{stroke:var(--s-savings)}
+:root{--s-y1:light-dark(#7d62c4,#9d86e0);--s-y2:light-dark(#2f9e98,#4cc2bb);--s-y3:light-dark(#b8902e,#d6ae4c);--s-y4:light-dark(#c0607e,#dc84a0);--s-y5:light-dark(#a9b1ad,#646b68)}
+.s-y1{fill:var(--s-y1);background:var(--s-y1)}.s-y2{fill:var(--s-y2);background:var(--s-y2)}.s-y3{fill:var(--s-y3);background:var(--s-y3)}.s-y4{fill:var(--s-y4);background:var(--s-y4)}.s-y5{fill:var(--s-y5);background:var(--s-y5)}
+.chart .ln.s-y1{stroke:var(--s-y1)}.chart .ln.s-y2{stroke:var(--s-y2)}.chart .ln.s-y3{stroke:var(--s-y3)}.chart .ln.s-y4{stroke:var(--s-y4)}.chart .ln.s-y5{stroke:var(--s-y5)}
+#years .ln{stroke-width:1.6}#years .ln:last-of-type{stroke-width:2.6}
 
 /* presupuesto */
 .budsum-top{display:flex;justify-content:space-between;gap:12px;margin-bottom:10px}

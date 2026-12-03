@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.5";
+const APP_VERSION = "1.0.0-paso6.6";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -826,7 +826,8 @@ function lineChart(id, { n, series, labelAt, tipTitle }) {
   const max = niceMax(hi), lo = lowest < 0 ? -niceMax(-lowest) : 0;
   const x = (i) => L + (n > 1 ? (i * pw) / (n - 1) : pw / 2), y = (v) => T + ph - ((v - lo) / (max - lo)) * ph;
   CHARTS[id] = { kind: "line", n, series, tipTitle, L, pw, T, ph, W, H, max, lo };
-  let svg = (lo < 0 ? [lo, 0, max] : [0, max / 2, max]).map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
+  // A negative tick too close to 0 would overlap it: then leave it out.
+  let svg = (lo < 0 ? (y(lo) - y(0) < 14 ? [0, max] : [lo, 0, max]) : [0, max / 2, max]).map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
   for (let i = 0; i < n; i++) { const l = labelAt(i); if (l) svg += `<text class="tick" x="${x(i)}" y="${H - 7}" text-anchor="middle">${esc(l)}</text>`; }
   svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}"/>`;
   // Context series first so the current one is drawn on top.
@@ -1132,7 +1133,7 @@ function compareTable(curRows, prevRows, type, curLabel, prevLabel) {
 async function viewComparar() {
   const B = S.baseCurrency, type = ana.type, today = todayISO();
   const Y = +today.slice(0, 4), cm = today.slice(0, 7), lm = shiftMonth(cm, -1), D = +today.slice(8);
-  const all = await DB.range("transactions", "date", `${Y - 1}-01-01`, `${Y}-12-31`);
+  const all = await DB.range("transactions", "date", "0000-01-01", `${Y}-12-31`);
   const sav = type === "savings";
   const conv = convertAll(all.filter((t) => (sav || t.type === type) && t.date <= today));
   const { missing, nMissing } = conv;
@@ -1201,7 +1202,38 @@ async function viewComparar() {
       ${table(curY, prevYToDate, String(Y), String(Y - 1))}
     </div>`;
 
-  return `<p class="sub">Comparado al mismo día · ${sav ? "ahorro (ingresos − gastos)" : lower} en ${B}</p>${typeSeg(true)}${missingNote(missing, nMissing)}${mtdBlock}${ytdBlock}`;
+  // ----- Este año vs todos los años anteriores, a la misma fecha -----
+  const years = [...new Set(rows.map((r) => +r.t.date.slice(0, 4)))].filter((y) => y < Y).sort((a, b) => b - a);
+  let yearsBlock = "";
+  if (years.length > 1) {
+    const ySeries = [{ key: type, name: String(Y), values: yLines[0] }].concat(years.map((y, i) => {
+      const rs = rows.filter((r) => r.t.date.startsWith(String(y)));
+      // A year the data starts partway through: no line (and no %) before its first movement.
+      const start = rs.reduce((m, r) => Math.min(m, doy(r.t.date)), 364), partial = start > 31;
+      const values = cumY(rs, 364).map((v, d) => (partial && d < start ? null : v));
+      return { key: `y${Math.min(i + 1, 5)}`, name: String(y), values, rs, partial };
+    }));
+    const firstPartial = ySeries.find((s) => s.partial);
+    const atDate = (rs, y) => sumR(rs.filter((r) => r.t.date <= `${y}-${md}`));
+    const yrow = (name, key, a, full, delta) => `<div class="cmp-row"><span class="cmp-name"><i class="sw s-${key}"></i><span>${name}</span></span>
+      <span>${a}</span><span class="mute">${full}</span>${delta}</div>`;
+    yearsBlock = `<h3>Este año vs años anteriores</h3>
+    <div class="card">
+      ${lineChart("years", {
+        n: 365, series: ySeries.map(({ key, name, values }) => ({ key, name, values })),
+        labelAt: (i) => { const m = monthStarts.indexOf(i); return m >= 0 && m % 2 === 0 ? monthShort(`${Y}-${pad(m + 1)}`) : ""; },
+        tipTitle: (i) => { const d = new Date(Y - 1, 0, 1 + i); return d.toLocaleDateString("es-ES", { day: "numeric", month: "long" }); },
+      })}
+      <p class="lbl">Acumulado al ${dayShort(today)} de cada año</p>
+      <div class="cmp"><div class="cmp-row cmp-head"><span>Año</span><span>A esta fecha</span><span>Año completo</span><span>${Y} vs</span></div>
+        ${yrow(`<b>${Y}</b>`, type, `<b>${fmtCompact(ytd)}</b>`, "en curso", `<span class="delta"></span>`)}
+        ${ySeries.slice(1).map((s) => { const v = atDate(s.rs, s.name); return yrow(s.partial ? `${s.name}*` : s.name, s.key, fmtCompact(v), fmtCompact(sumR(s.rs)), s.partial ? `<span class="delta">—</span>` : badge(ytd, v)); }).join("")}
+      </div>
+      ${firstPartial ? `<p class="hint">* Tus datos de ${firstPartial.name} empiezan a mitad de año, así que no es comparable con un año completo.</p>` : ""}
+    </div>`;
+  }
+
+  return `<p class="sub">Comparado al mismo día · ${sav ? "ahorro (ingresos − gastos)" : lower} en ${B}</p>${typeSeg(true)}${missingNote(missing, nMissing)}${mtdBlock}${ytdBlock}${yearsBlock}`;
 }
 
 function bindAnalisis() {
