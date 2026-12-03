@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso3";
+const APP_VERSION = "1.0.0-paso4";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -152,9 +152,7 @@ function comingSoon(step, title, lead, bullets) {
 
 const VIEWS = {
   entrada: viewEntrada,
-  analisis: () => comingSoon(4, "Análisis", "Hacia dónde va el dinero", [
-    "Desglose por categoría y subcategoría", "Evolución mes a mes de gastos e ingresos", "Filtros por periodo",
-  ]),
+  analisis: viewAnalisis,
   presupuesto: () => comingSoon(5, "Presupuesto", "Lo que esperas gastar e ingresar cada mes", [
     "Importe por categoría para el mes actual y los siguientes", "Copiar el presupuesto del mes anterior",
   ]),
@@ -423,14 +421,20 @@ async function viewEntrada() {
       ${nMissing ? `<p class="hint warn">${nMissing} movimiento${nMissing > 1 ? "s" : ""} en ${Object.keys(missing).join(", ")} sin tipo de cambio todavía: no ${nMissing > 1 ? "cuentan" : "cuenta"} en el total hasta que la app se conecte.</p>` : ""}
     </div>
     ${days.map((d) => `<h3>${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
-      <div class="card list">${d.items.map((t) => `<button class="txrow" data-tx="${esc(t.id)}">
-        <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
-          <span class="mute">${esc([t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
-        <span class="amtcol"><span class="amt ${t.type === "income" ? "pos" : ""}">${fmtMoney(t.type === "income" ? t.amount : -t.amount, t.currency, t.type === "income")}</span>
-          ${t.currency !== B ? (() => { const v = toBase(t); return `<span class="conv">${v == null ? "sin tipo" : "≈ " + fmtMoney(v, B)}${t.manualRate ? " ✎" : ""}</span>`; })() : ""}</span>
-      </button>`).join("")}</div>`).join("")}`
+      <div class="card list">${d.items.map((t) => txRow(t)).join("")}</div>`).join("")}`
     : `<div class="card empty"><p><b>Sin movimientos en ${monthLabel(parseISO(month + "-01"))}.</b></p><p class="mute">Apunta tu primer gasto o ingreso con los botones de arriba.</p></div>`}
   </section>`;
+}
+
+// One movement as a tappable row (used in Entrada and in Análisis drill-downs).
+function txRow(t, extra = "") {
+  const B = S.baseCurrency;
+  return `<button class="txrow" data-tx="${esc(t.id)}">
+    <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
+      <span class="mute">${esc([extra, t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
+    <span class="amtcol"><span class="amt ${t.type === "income" ? "pos" : ""}">${fmtMoney(t.type === "income" ? t.amount : -t.amount, t.currency, t.type === "income")}</span>
+      ${t.currency !== B ? (() => { const v = toBase(t); return `<span class="conv">${v == null ? "sin tipo" : "≈ " + fmtMoney(v, B)}${t.manualRate ? " ✎" : ""}</span>`; })() : ""}</span>
+  </button>`;
 }
 
 function bindEntrada() {
@@ -562,7 +566,7 @@ function openTxForm(t) {
     d.close();
     month = rec.date.slice(0, 7); // show the month where it landed
     toast(isNew ? (rec.type === "income" ? "Ingreso guardado" : "Gasto guardado") : "Cambios guardados");
-    if (route() !== "entrada") location.hash = "#entrada"; else render();
+    render();
     if (await syncFx({ extraDate: rec.date })) render(); // e.g. an old date we had no rate for yet
   }
 
@@ -579,8 +583,218 @@ function openTxForm(t) {
   if (isNew) $("#f-amt", d).focus();
 }
 
+/* ---------- análisis ---------- */
+// Colours: orange = gastos, blue = ingresos (validated for colour-blindness in light and dark).
+const RANGES = [["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "Este año"]];
+let ana = { range: "6m", type: "expense", cat: null };
+const TYPE_LABEL = { expense: "Gastos", income: "Ingresos" };
+
+function rangeMonths(r) {
+  const now = todayISO().slice(0, 7);
+  const n = r === "ytd" ? Number(now.slice(5)) : parseInt(r, 10);
+  return Array.from({ length: n }, (_, i) => shiftMonth(now, i - n + 1));
+}
+const monthShort = (ym) => parseISO(ym + "-01").toLocaleDateString("es-ES", { month: "short" }).replace(".", "");
+const monthLong = (ym) => parseISO(ym + "-01").toLocaleDateString("es-ES", { month: "long", year: "numeric" });
+// Compact axis/label numbers: 950 · 1,2 mil · 12 mil · 1,3 M
+function fmtCompact(n) {
+  const a = Math.abs(n);
+  if (a >= 1e6) return (n / 1e6).toLocaleString("es-ES", { maximumFractionDigits: 1 }) + " M";
+  if (a >= 1e4) return Math.round(n / 1e3).toLocaleString("es-ES") + " mil";
+  if (a >= 1e3) return (n / 1e3).toLocaleString("es-ES", { maximumFractionDigits: 1 }) + " mil";
+  return Math.round(n).toLocaleString("es-ES");
+}
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+
+// Column chart in SVG. series: [{ key, name, values[] }]; colours come from CSS (.s-expense / .s-income).
+// Each column group is one tap/hover target; the tooltip is filled with textContent (names are user data).
+const CHARTS = {};
+function columnChart(id, { labels, series, tips, every = 1, highlight = -1 }) {
+  CHARTS[id] = { labels, series, tips };
+  const W = 360, H = 190, L = 44, R = 6, T = 10, Bm = 24;
+  const pw = W - L - R, ph = H - T - Bm, n = labels.length;
+  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.values)));
+  const y = (v) => T + ph - (v / max) * ph;
+  const band = pw / n, k = series.length, gap = 2;
+  const bw = Math.max(2, Math.min(24, (band * 0.72 - gap * (k - 1)) / k));
+  const groupW = bw * k + gap * (k - 1);
+  const ticks = [0, max / 2, max];
+  let svg = ticks.map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
+  for (let i = 0; i < n; i++) {
+    const x0 = L + band * i + (band - groupW) / 2;
+    series.forEach((s, j) => {
+      const v = s.values[i]; if (!(v > 0)) return;
+      const x = x0 + j * (bw + gap), top = y(v), h = T + ph - top, r = Math.min(4, bw / 2, h);
+      // Rounded data end, square at the baseline.
+      svg += `<path class="s-${s.key}${highlight >= 0 && i !== highlight ? " dim" : ""}" d="M${x},${T + ph}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${T + ph}Z"/>`;
+    });
+    if (i % every === 0 || i === n - 1) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
+    svg += `<rect class="hit" data-chart="${id}" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${ph + Bm}" tabindex="0" role="button" aria-label="${esc(tips[i].title)}"/>`;
+  }
+  svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
+  const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span><i class="sw s-${s.key}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
+  return `${legend}<div class="chart" id="${id}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de columnas">${svg}</svg><div class="tip" hidden></div></div>`;
+}
+function bindCharts() {
+  $$(".hit").forEach((h) => {
+    const show = () => {
+      const c = CHARTS[h.dataset.chart], i = +h.dataset.i, box = h.closest(".chart"), tip = $(".tip", box), t = c.tips[i];
+      $$(".hit.on", box).forEach((x) => x.classList.remove("on")); h.classList.add("on");
+      tip.replaceChildren();
+      const head = document.createElement("b"); head.textContent = t.title; tip.append(head);
+      t.rows.forEach(([key, label, value]) => {
+        const row = document.createElement("div"); row.className = "tiprow";
+        if (key) { const k = document.createElement("i"); k.className = "key s-" + key; row.append(k); }
+        const v = document.createElement("strong"); v.textContent = value;
+        const l = document.createElement("span"); l.textContent = label;
+        row.append(v, l); tip.append(row);
+      });
+      tip.hidden = false;
+      const br = box.getBoundingClientRect(), hr = h.getBoundingClientRect();
+      const left = Math.max(0, Math.min(br.width - tip.offsetWidth, hr.left - br.left + hr.width / 2 - tip.offsetWidth / 2));
+      tip.style.left = left + "px";
+    };
+    h.addEventListener("pointerenter", show); h.addEventListener("click", show); h.addEventListener("focus", show);
+  });
+  $$(".chart").forEach((box) => box.addEventListener("pointerleave", (e) => {
+    if (e.pointerType === "mouse") { $(".tip", box).hidden = true; $$(".hit.on", box).forEach((x) => x.classList.remove("on")); }
+  }));
+}
+
+// Ranked horizontal bars (largest first, one hue). rows: [{ id, name, value }]
+function rankBars(rows, type, total, attr) {
+  const max = Math.max(...rows.map((r) => r.value), 0) || 1;
+  return rows.map((r) => `<button class="rank" ${attr ? `${attr}="${esc(r.id)}"` : "disabled"}>
+      <span class="rank-top"><span class="rank-name">${esc(r.name)}</span><span class="rank-val"><b>${fmtMoney(r.value, S.baseCurrency).replace(" " + S.baseCurrency, "")}</b> <span class="mute">${total > 0 ? Math.round((r.value / total) * 100) : 0}%</span></span></span>
+      <span class="rank-track"><span class="rank-bar s-${type}" style="width:${Math.max(0.5, (r.value / max) * 100)}%"></span></span>
+      ${attr ? I.chev : ""}
+    </button>`).join("");
+}
+
+async function viewAnalisis() {
+  const B = S.baseCurrency;
+  const months = rangeMonths(ana.range);
+  const single = months.length === 1;
+  const all = await DB.range("transactions", "date", `${months[0]}-01`, `${months[months.length - 1]}-31`);
+  const rows = []; const missing = {};
+  all.forEach((t) => { const v = toBase(t); if (v == null) missing[t.currency] = (missing[t.currency] || 0) + 1; else rows.push({ t, v }); });
+  const nMissing = Object.values(missing).reduce((a, b) => a + b, 0);
+  const sum = (f) => rows.filter(f).reduce((a, r) => a + r.v, 0);
+  const exp = sum((r) => r.t.type === "expense"), inc = sum((r) => r.t.type === "income"), net = inc - exp;
+
+  const filters = `<div class="filters">
+    <div class="chips scroll" role="tablist">${RANGES.map(([k, l]) => `<button class="chip ${ana.range === k ? "on" : ""}" data-range="${k}" role="tab" aria-selected="${ana.range === k}">${l}</button>`).join("")}</div>
+  </div>`;
+  const periodLabel = single ? monthLong(months[0]) : `${monthShort(months[0])} – ${monthLong(months[months.length - 1])}`;
+
+  if (!all.length) return `<section class="view wrap"><h2>Análisis</h2><p class="sub">${periodLabel}</p>${filters}
+    <div class="card empty"><p><b>Sin movimientos en este periodo.</b></p><p class="mute">Apunta gastos e ingresos en la pestaña Entrada y aquí verás el desglose.</p></div></section>`;
+
+  // KPI row
+  const kpis = [
+    ["Gastos", fmtMoney(exp, B).replace(" " + B, ""), ""],
+    ["Ingresos", fmtMoney(inc, B).replace(" " + B, ""), ""],
+    ["Neto", fmtMoney(net, B, true).replace(" " + B, ""), net >= 0 ? "pos" : "neg"],
+    ["Tasa de ahorro", inc > 0 ? Math.round((net / inc) * 100) + "%" : "—", inc > 0 ? (net >= 0 ? "pos" : "neg") : ""],
+  ];
+  if (!single) kpis.push(["Gasto medio al mes", fmtMoney(exp / months.length, B).replace(" " + B, ""), ""]);
+
+  // Trend: per month (gastos vs ingresos), or per day when looking at a single month.
+  let trend;
+  if (!single) {
+    const per = months.map((m) => ({ m, e: 0, i: 0 }));
+    rows.forEach(({ t, v }) => { const x = per[months.indexOf(t.date.slice(0, 7))]; if (x) t.type === "expense" ? (x.e += v) : (x.i += v); });
+    trend = `<h3>Evolución mensual</h3><div class="card">
+      ${columnChart("trend", {
+        labels: per.map((x) => monthShort(x.m)),
+        series: [{ key: "expense", name: "Gastos", values: per.map((x) => x.e) }, { key: "income", name: "Ingresos", values: per.map((x) => x.i) }],
+        tips: per.map((x) => ({ title: monthLong(x.m), rows: [["expense", "gastos", fmtMoney(x.e, B)], ["income", "ingresos", fmtMoney(x.i, B)], ["", "neto", fmtMoney(x.i - x.e, B, true)]] })),
+        every: per.length > 8 ? 2 : 1,
+      })}
+      <details class="tablev"><summary>Ver tabla</summary><table><thead><tr><th>Mes</th><th>Gastos</th><th>Ingresos</th><th>Neto</th></tr></thead><tbody>
+        ${per.map((x) => `<tr><td>${monthShort(x.m)}</td><td>${fmtCompact(x.e)}</td><td>${fmtCompact(x.i)}</td><td>${(x.i - x.e >= 0 ? "+" : "−") + fmtCompact(Math.abs(x.i - x.e))}</td></tr>`).join("")}
+      </tbody></table></details></div>`;
+  } else {
+    const days = new Date(+months[0].slice(0, 4), +months[0].slice(5), 0).getDate();
+    const per = Array.from({ length: days }, () => 0);
+    rows.forEach(({ t, v }) => { if (t.type === ana.type) per[+t.date.slice(8) - 1] += v; });
+    trend = `<h3>${TYPE_LABEL[ana.type]} por día</h3><div class="card">
+      ${columnChart("trend", {
+        labels: per.map((_, i) => String(i + 1)),
+        series: [{ key: ana.type, name: TYPE_LABEL[ana.type], values: per }],
+        tips: per.map((v, i) => ({ title: parseISO(`${months[0]}-${pad(i + 1)}`).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" }), rows: [[ana.type, TYPE_LABEL[ana.type].toLowerCase(), fmtMoney(v, B)]] })),
+        every: 5,
+      })}</div>`;
+  }
+
+  // Breakdown by category (or drill-down into one category)
+  const ofType = rows.filter((r) => r.t.type === ana.type);
+  const totalType = ofType.reduce((a, r) => a + r.v, 0);
+  let breakdown;
+  const cat = ana.cat && CATS.find((c) => c.id === ana.cat && c.type === ana.type);
+  if (!cat) {
+    const byCat = {};
+    ofType.forEach(({ t, v }) => (byCat[t.categoryId] = (byCat[t.categoryId] || 0) + v));
+    const list = Object.entries(byCat).map(([id, value]) => ({ id, name: catName(id), value })).sort((a, b) => b.value - a.value);
+    breakdown = `<h3>${TYPE_LABEL[ana.type]} por categoría</h3>
+      <div class="card">${list.length ? rankBars(list, ana.type, totalType, "data-drill") + `<p class="hint">Toca una categoría para ver el detalle.</p>` : `<p class="mute">Sin ${TYPE_LABEL[ana.type].toLowerCase()} en este periodo.</p>`}</div>`;
+  } else {
+    const inCat = ofType.filter((r) => r.t.categoryId === cat.id);
+    const catTotal = inCat.reduce((a, r) => a + r.v, 0);
+    const bySub = {};
+    inCat.forEach(({ t, v }) => { const k = t.subId || "_"; bySub[k] = (bySub[k] || 0) + v; });
+    const subs = Object.entries(bySub).map(([id, value]) => ({ id, name: id === "_" ? "Sin subcategoría" : catName(id), value })).sort((a, b) => b.value - a.value);
+    let catTrend = "";
+    if (!single) {
+      const per = months.map((m) => inCat.filter((r) => r.t.date.startsWith(m)).reduce((a, r) => a + r.v, 0));
+      catTrend = `<p class="lbl">Por mes</p>${columnChart("cattrend", {
+        labels: months.map(monthShort), series: [{ key: ana.type, name: cat.name, values: per }],
+        tips: months.map((m, i) => ({ title: monthLong(m), rows: [[ana.type, cat.name, fmtMoney(per[i], B)]] })),
+        every: months.length > 8 ? 2 : 1,
+      })}`;
+    }
+    const top = inCat.sort((a, b) => b.v - a.v).slice(0, 5).map((r) => r.t);
+    breakdown = `<h3>${TYPE_LABEL[ana.type]} por categoría</h3>
+      <div class="card drill">
+        <button class="linkbtn back" id="undrill">${I.back} Todas las categorías</button>
+        <div class="drill-head"><b>${esc(cat.name)}</b><span><b>${fmtMoney(catTotal, B)}</b> <span class="mute">${totalType > 0 ? Math.round((catTotal / totalType) * 100) : 0}% del total</span></span></div>
+        ${single ? "" : `<p class="mute small">Media: ${fmtMoney(catTotal / months.length, B)} al mes</p>`}
+        ${subs.length > 1 || subs[0]?.id !== "_" ? `<p class="lbl">Por subcategoría</p>${rankBars(subs, ana.type, catTotal)}` : ""}
+        ${catTrend}
+        <p class="lbl">Movimientos más grandes</p>
+      </div>
+      <div class="card list">${top.map((t) => txRow(t, fmtDay(t.date))).join("")}</div>`;
+  }
+
+  return `<section class="view wrap">
+    <h2>Análisis</h2><p class="sub">${periodLabel} · en ${B}</p>
+    ${filters}
+    ${nMissing ? `<p class="hint warn">${nMissing} movimiento${nMissing > 1 ? "s" : ""} en ${Object.keys(missing).join(", ")} sin tipo de cambio todavía; no se incluye${nMissing > 1 ? "n" : ""}.</p>` : ""}
+    <div class="kpis">${kpis.map(([l, v, c]) => `<div class="kpi"><span class="tl">${l}</span><b class="${c}">${v}</b></div>`).join("")}</div>
+    ${trend}
+    <div class="seg" role="tablist">
+      <button role="tab" data-atype="expense" aria-selected="${ana.type === "expense"}">Gastos</button>
+      <button role="tab" data-atype="income" aria-selected="${ana.type === "income"}">Ingresos</button>
+    </div>
+    ${breakdown}
+  </section>`;
+}
+
+function bindAnalisis() {
+  $$("[data-range]").forEach((b) => (b.onclick = () => { ana.range = b.dataset.range; render(); }));
+  $$("[data-atype]").forEach((b) => (b.onclick = () => { if (ana.type !== b.dataset.atype) { ana.type = b.dataset.atype; ana.cat = null; render(); } }));
+  $$("[data-drill]").forEach((b) => (b.onclick = () => { ana.cat = b.dataset.drill; render(); $(".seg").scrollIntoView({ block: "start" }); }));
+  $("#undrill") && ($("#undrill").onclick = () => { ana.cat = null; render(); });
+  $$("[data-tx]").forEach((b) => (b.onclick = async () => openTxForm(await DB.get("transactions", b.dataset.tx))));
+  bindCharts();
+}
+
 /* ---------- router ---------- */
-const BINDERS = { entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
+const BINDERS = { analisis: bindAnalisis, entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
 function route() { const r = location.hash.slice(1); return VIEWS[r] ? r : "entrada"; }
 
 async function render() {
