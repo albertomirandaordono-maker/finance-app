@@ -7,7 +7,7 @@
 --ink:light-dark(#151917,#eef1ef);--mute:light-dark(#5f6a65,#9aa59f);
 --acc:light-dark(#0f5e4c,#4cc9a0);--acc-ink:light-dark(#ffffff,#08231b);--acc-soft:light-dark(#e3f1ec,#16302a);
 --red:light-dark(#b42318,#ff7a6e);--red-soft:light-dark(#fdeceb,#3a1d1b);
---s-expense:light-dark(#f47230,#e76624);--s-income:light-dark(#257de0,#338ced);
+--s-expense:light-dark(#f47230,#e76624);--s-income:light-dark(#257de0,#338ced);--s-savings:light-dark(#0f8a5f,#2fbf86);
 --grid:light-dark(#eceeed,#2c312f);--axis:light-dark(#c2c8c4,#4a504d);--s-prev:light-dark(#a9b1ad,#646b68);
 --c0:light-dark(#c9cfcc,#4e5452);--c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c3:light-dark(#00b894,#00a888);--c4:light-dark(#f2a600,#d28e05);
 --c5:light-dark(#ee7fac,#e24d8b);--c6:light-dark(#008a17,#0aac23);--c7:light-dark(#6a4ce2,#9887ef);
@@ -275,3 +275,5 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .cmp-name{display:flex;align-items:center;gap:7px;text-align:left;min-width:0}
 .cmp-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cmp-name .ci{width:16px;height:16px;color:var(--mute)}
+.s-savings{fill:var(--s-savings);background:var(--s-savings)}
+.chart .ln.s-savings{stroke:var(--s-savings)}

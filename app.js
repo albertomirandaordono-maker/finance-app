@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso4.2";
+const APP_VERSION = "1.0.0-paso4.3";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -614,7 +614,7 @@ function openTxForm(t) {
 // the rest share a neutral grey. Fixed per category, so changing the period never repaints a slice.
 const RANGES = [["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "Este año"], ["24m", "24 meses"], ["all", "Todo"]];
 let ana = { view: "resumen", range: "6m", type: "expense", cat: null, gran: "month" };
-const TYPE_LABEL = { expense: "Gastos", income: "Ingresos" };
+const TYPE_LABEL = { expense: "Gastos", income: "Ingresos", savings: "Ahorro" };
 
 // first: the month of the oldest movement (only used by "all").
 function rangeMonths(r, first) {
@@ -669,6 +669,13 @@ function deltaBadge(cur, prev, type) {
   return `<span class="delta ${Math.abs(p) < 0.005 ? "" : good ? "good" : "bad"}">${p > 0.005 ? "▲" : p < -0.005 ? "▼" : "="} ${pct}%</span>`;
 }
 
+// Savings: "▲ +1,2 mil" in money, good when we saved more than last period.
+function savingsDelta(cur, prev) {
+  const d = cur - prev;
+  if (Math.abs(d) < 0.5) return `<span class="delta">= 0</span>`;
+  return `<span class="delta ${d > 0 ? "good" : "bad"}">${d > 0 ? "▲ +" : "▼ −"}${fmtCompact(Math.abs(d))}</span>`;
+}
+
 /* charts */
 const CHARTS = {};
 // Column chart in SVG. series: [{ key, name, values[] }]; colours come from CSS (.s-expense / .s-income).
@@ -704,12 +711,14 @@ function columnChart(id, { labels, series, tips, every = 1 }) {
 // The first series is the current period (accent colour, end dot); the others are context in grey.
 function lineChart(id, { n, series, labelAt, tipTitle }) {
   const W = 360, H = 190, L = 44, R = 10, T = 12, Bm = 24, pw = W - L - R, ph = H - T - Bm;
-  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.values.filter((v) => v != null))));
-  const x = (i) => L + (n > 1 ? (i * pw) / (n - 1) : pw / 2), y = (v) => T + ph - (v / max) * ph;
-  CHARTS[id] = { kind: "line", n, series, tipTitle, L, pw, T, ph, W, H, max };
-  let svg = [0, max / 2, max].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
+  const vals = series.flatMap((s) => s.values.filter((v) => v != null));
+  const hi = Math.max(0, ...vals), lowest = Math.min(0, ...vals);
+  const max = niceMax(hi), lo = lowest < 0 ? -niceMax(-lowest) : 0;
+  const x = (i) => L + (n > 1 ? (i * pw) / (n - 1) : pw / 2), y = (v) => T + ph - ((v - lo) / (max - lo)) * ph;
+  CHARTS[id] = { kind: "line", n, series, tipTitle, L, pw, T, ph, W, H, max, lo };
+  let svg = (lo < 0 ? [lo, 0, max] : [0, max / 2, max]).map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
   for (let i = 0; i < n; i++) { const l = labelAt(i); if (l) svg += `<text class="tick" x="${x(i)}" y="${H - 7}" text-anchor="middle">${esc(l)}</text>`; }
-  svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
+  svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}"/>`;
   // Context series first so the current one is drawn on top.
   [...series].reverse().forEach((s) => {
     let d = "", pen = false;
@@ -777,7 +786,7 @@ function bindCharts() {
       $$(".dot.hov", svg).forEach((d) => {
         const v = c.series[+d.dataset.s].values[i];
         if (v == null) { d.setAttribute("visibility", "hidden"); return; }
-        d.setAttribute("cx", X); d.setAttribute("cy", c.T + c.ph - (v / c.max) * c.ph); d.setAttribute("visibility", "visible");
+        d.setAttribute("cx", X); d.setAttribute("cy", c.T + c.ph - ((v - (c.lo || 0)) / (c.max - (c.lo || 0))) * c.ph); d.setAttribute("visibility", "visible");
       });
       showTip(box, (X / c.W) * r.width, { title: c.tipTitle(i), rows: c.series.map((s) => [s.key, s.name, s.values[i] == null ? "—" : fmtMoney(s.values[i], S.baseCurrency)]) });
     };
@@ -800,9 +809,10 @@ function rankBars(rows, type, total, attr, withIcon) {
     </button>`).join("");
 }
 
-const typeSeg = () => `<div class="seg" role="tablist">
+const typeSeg = (withSavings) => `<div class="seg${withSavings ? " three" : ""}" role="tablist">
       <button role="tab" data-atype="expense" aria-selected="${ana.type === "expense"}">Gastos</button>
       <button role="tab" data-atype="income" aria-selected="${ana.type === "income"}">Ingresos</button>
+      ${withSavings ? `<button role="tab" data-atype="savings" aria-selected="${ana.type === "savings"}">Ahorro</button>` : ""}
     </div>`;
 
 async function viewAnalisis() {
@@ -811,6 +821,7 @@ async function viewAnalisis() {
       <button role="tab" data-aview="resumen" aria-selected="${ana.view === "resumen"}">Resumen</button>
       <button role="tab" data-aview="comparar" aria-selected="${ana.view === "comparar"}">Comparar</button>
     </div>`;
+  if (ana.view !== "comparar" && ana.type === "savings") ana.type = "expense";
   return `<section class="view wrap">${head}${ana.view === "comparar" ? await viewComparar() : await viewResumen()}</section>`;
 }
 
@@ -939,6 +950,26 @@ async function viewResumen() {
 }
 
 // Per-category comparison rows: current vs previous, biggest differences first.
+function savingsTable(curRows, prevRows, curLabel, prevLabel) {
+  const tot = (rs, k) => rs.filter((r) => r.t.type === k).reduce((a, r) => a + Math.abs(r.v), 0);
+  const [ci, ce, pi, pe] = [tot(curRows, "income"), tot(curRows, "expense"), tot(prevRows, "income"), tot(prevRows, "expense")];
+  // Below −100% (income almost nil, e.g. early in the month before payday) a rate says nothing.
+  const ok = (i, e) => i > 0 && (i - e) / i >= -1;
+  const rate = (i, e) => (ok(i, e) ? Math.round(((i - e) / i) * 100) + "%" : "—");
+  const row = (name, icon, a, b, delta) => `<div class="cmp-row"><span class="cmp-name">${icon}<span>${name}</span></span>
+      <span>${a}</span><span class="mute">${b}</span>${delta}</div>`;
+  const rateDelta = () => {
+    if (!(ok(ci, ce) && ok(pi, pe))) return `<span class="delta">—</span>`;
+    const d = Math.round(((ci - ce) / ci - (pi - pe) / pi) * 100);
+    return `<span class="delta ${d > 0 ? "good" : d < 0 ? "bad" : ""}">${d > 0 ? "▲ +" : d < 0 ? "▼ −" : "= "}${Math.abs(d)} pp</span>`;
+  };
+  return `<div class="cmp"><div class="cmp-row cmp-head"><span></span><span>${esc(curLabel)}</span><span>${esc(prevLabel)}</span><span></span></div>
+    ${row("Ingresos", `<i class="sw s-income"></i>`, fmtCompact(ci), fmtCompact(pi), deltaBadge(ci, pi, "income"))}
+    ${row("Gastos", `<i class="sw s-expense"></i>`, fmtCompact(ce), fmtCompact(pe), deltaBadge(ce, pe, "expense"))}
+    ${row("<b>Ahorro</b>", `<i class="sw s-savings"></i>`, `<b>${fmtCompact(ci - ce)}</b>`, fmtCompact(pi - pe), savingsDelta(ci - ce, pi - pe))}
+    ${row("% ahorro", `<i class="sw"></i>`, rate(ci, ce), rate(pi, pe), rateDelta())}</div>`;
+}
+
 function compareTable(curRows, prevRows, type, curLabel, prevLabel) {
   const a = {}, b = {};
   curRows.forEach(({ t, v }) => (a[t.categoryId] = (a[t.categoryId] || 0) + v));
@@ -956,8 +987,14 @@ async function viewComparar() {
   const B = S.baseCurrency, type = ana.type, today = todayISO();
   const Y = +today.slice(0, 4), cm = today.slice(0, 7), lm = shiftMonth(cm, -1), D = +today.slice(8);
   const all = await DB.range("transactions", "date", `${Y - 1}-01-01`, `${Y}-12-31`);
-  const { rows, missing, nMissing } = convertAll(all.filter((t) => t.type === type && t.date <= today));
+  const sav = type === "savings";
+  const conv = convertAll(all.filter((t) => (sav || t.type === type) && t.date <= today));
+  const { missing, nMissing } = conv;
+  // For savings, income counts positive and expenses negative, so every sum below is the net.
+  const rows = sav ? conv.rows.map((r) => ({ t: r.t, v: r.t.type === "income" ? r.v : -r.v })) : conv.rows;
   const lower = TYPE_LABEL[type].toLowerCase();
+  const badge = (a, b) => (sav ? savingsDelta(a, b) : deltaBadge(a, b, type));
+  const table = (a, b, la, lb) => (sav ? savingsTable(a, b, la, lb) : compareTable(a, b, type, la, lb));
 
   // ----- Mes en curso vs mes pasado, al mismo día -----
   const lmDays = daysIn(lm), dCut = Math.min(D, lmDays);
@@ -974,10 +1011,12 @@ async function viewComparar() {
   const mtdBlock = `<h3>Este mes vs mes pasado</h3>
     <div class="card">
       <div class="cmp-kpis">
-        <div><span class="tl">${mName(cm)} (a día ${D})</span><b>${money0(mtd)}</b>${deltaBadge(mtd, lmtd, type)}</div>
+        <div><span class="tl">${mName(cm)} (a día ${D})</span><b>${money0(mtd)}</b>${badge(mtd, lmtd)}</div>
         <div><span class="tl">${mName(lm)} a día ${dCut}</span><b class="mute2">${money0(lmtd)}</b><span class="mute small">Mes completo: ${money0(lmFull)}</span></div>
       </div>
-      <p class="hint">${mtd <= lmtd === (type === "expense")
+      <p class="hint">${sav
+        ? `${mtd >= 0 ? `Llevas ${fmtMoney(mtd, B)} ahorrados` : `Llevas ${fmtMoney(-mtd, B)} más gastados que ingresados`} este mes: ${fmtMoney(Math.abs(mtd - lmtd), B)} ${mtd >= lmtd ? "mejor" : "peor"} que el mes pasado a estas alturas.`
+        : mtd <= lmtd === (type === "expense")
         ? `Vas ${type === "expense" ? "por debajo" : "por encima"} del mes pasado: ${fmtMoney(Math.abs(mtd - lmtd), B)} de diferencia a estas alturas.`
         : `Vas ${type === "expense" ? "por encima" : "por debajo"} del mes pasado: ${fmtMoney(Math.abs(mtd - lmtd), B)} de diferencia a estas alturas.`}
         ${type === "expense" ? ` A este ritmo cerrarías el mes en unos <b>${money0(projected)} ${B}</b>.` : ""}</p>
@@ -985,8 +1024,8 @@ async function viewComparar() {
         n: nDays, series: [{ key: type, name: `${mName(cm)} (acumulado)`, values: curLine }, { key: "prev", name: mName(lm), values: prevLine }],
         labelAt: (i) => ([0, 4, 9, 14, 19, 24, 29].includes(i) ? String(i + 1) : ""), tipTitle: (i) => `Día ${i + 1}`,
       })}
-      <p class="lbl">Por categoría (hasta el día ${D})</p>
-      ${compareTable(curM, prevMToDate, type, mName(cm).slice(0, 3), mName(lm).slice(0, 3))}
+      <p class="lbl">${sav ? "Desglose" : "Por categoría"} (hasta el día ${D})</p>
+      ${table(curM, prevMToDate, mName(cm).slice(0, 3), mName(lm).slice(0, 3))}
     </div>`;
 
   // ----- Año en curso vs año pasado, a la misma fecha -----
@@ -1004,7 +1043,7 @@ async function viewComparar() {
   const ytdBlock = `<h3>Este año vs año pasado</h3>
     <div class="card">
       <div class="cmp-kpis">
-        <div><span class="tl">${Y} hasta hoy</span><b>${money0(ytd)}</b>${deltaBadge(ytd, lytd, type)}</div>
+        <div><span class="tl">${Y} hasta hoy</span><b>${money0(ytd)}</b>${badge(ytd, lytd)}</div>
         <div><span class="tl">${Y - 1} al ${dayShort(lyCut)}</span><b class="mute2">${money0(lytd)}</b><span class="mute small">Año completo: ${money0(lyFull)}</span></div>
       </div>
       ${lineChart("ytd", {
@@ -1012,11 +1051,11 @@ async function viewComparar() {
         labelAt: (i) => { const m = monthStarts.indexOf(i); return m >= 0 && m % 2 === 0 ? monthShort(`${Y}-${pad(m + 1)}`) : ""; },
         tipTitle: (i) => { const d = new Date(Y - 1, 0, 1 + i); return d.toLocaleDateString("es-ES", { day: "numeric", month: "long" }); },
       })}
-      <p class="lbl">Por categoría (1 ene – ${dayShort(today)})</p>
-      ${compareTable(curY, prevYToDate, type, String(Y), String(Y - 1))}
+      <p class="lbl">${sav ? "Desglose" : "Por categoría"} (1 ene – ${dayShort(today)})</p>
+      ${table(curY, prevYToDate, String(Y), String(Y - 1))}
     </div>`;
 
-  return `<p class="sub">Comparado al mismo día · ${lower} en ${B}</p>${typeSeg()}${missingNote(missing, nMissing)}${mtdBlock}${ytdBlock}`;
+  return `<p class="sub">Comparado al mismo día · ${sav ? "ahorro (ingresos − gastos)" : lower} en ${B}</p>${typeSeg(true)}${missingNote(missing, nMissing)}${mtdBlock}${ytdBlock}`;
 }
 
 function bindAnalisis() {
