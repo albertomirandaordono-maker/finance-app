@@ -63,6 +63,10 @@ window.DB = (() => {
       const db = await open(); const t = db.transaction(name, "readwrite"); const s = t.objectStore(name);
       list.forEach((v) => s.put(v)); return done(t);
     },
+    async delMany(name, keys) {
+      const db = await open(); const t = db.transaction(name, "readwrite"); const s = t.objectStore(name);
+      keys.forEach((k) => s.delete(k)); return done(t);
+    },
     // All records whose index value is between lo and hi (inclusive), e.g. dates of a month.
     async range(name, index, lo, hi) { return wrap((await os(name)).index(index).getAll(IDBKeyRange.bound(lo, hi))); },
 

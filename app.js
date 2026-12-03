@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso4";
+const APP_VERSION = "1.0.0-paso4.1";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -167,6 +167,7 @@ const VIEWS = {
 async function viewSettings() {
   const counts = {};
   for (const s of ["transactions", "budgets"]) counts[s] = await DB.count(s);
+  counts.ml = (await DB.all("transactions")).filter((t) => t.source === "moneylover").length;
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
   const others = Object.keys(CURRENCIES).filter((c) => !S.currencies.includes(c));
   const nExp = parents("expense").length, nInc = parents("income").length;
@@ -213,6 +214,9 @@ async function viewSettings() {
       ${persisted === false ? `<p class="hint">En iPhone, añade la app a la pantalla de inicio (Compartir → Añadir a pantalla de inicio) para que el sistema no borre los datos. Haz también copias de seguridad de vez en cuando.</p>` : ""}
       <div class="row2"><button class="btn" id="export">Exportar copia</button><button class="btn" id="import">Restaurar copia</button></div>
       <input type="file" id="importfile" accept="application/json,.json" hidden>
+      <button class="btn full" id="mlimport">Importar de Money Lover</button>
+      <input type="file" id="mlfile" accept="application/json,.json,text/plain" hidden>
+      ${counts.ml ? `<button class="btn danger full" id="mlundo">Deshacer importación de Money Lover (${counts.ml.toLocaleString("es-ES")})</button>` : ""}
       <p class="hint">La copia es un archivo .json con todos tus datos. La exportación a CSV llegará en el paso 7.</p>
       <button class="btn danger full" id="wipe">Borrar todos los datos</button>
     </div>
@@ -242,6 +246,13 @@ function bindSettings() {
     S.currencies = S.currencies.filter((c) => c !== b.dataset.rm); await saveSettings(); render();
   }));
   $("#export").onclick = exportBackup;
+  $("#mlimport").onclick = () => $("#mlfile").click();
+  $("#mlfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMlImport(f); };
+  $("#mlundo") && ($("#mlundo").onclick = async () => {
+    const ids = (await DB.all("transactions")).filter((t) => t.source === "moneylover").map((t) => t.id);
+    if (!(await confirmBox(`Se borrarán los ${ids.length.toLocaleString("es-ES")} movimientos importados de Money Lover. Lo que hayas apuntado a mano no se toca.`, "Borrar importados", true))) return;
+    await DB.delMany("transactions", ids); toast("Importación deshecha"); render();
+  });
   $("#import").onclick = () => $("#importfile").click();
   $("#importfile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
@@ -585,13 +596,15 @@ function openTxForm(t) {
 
 /* ---------- análisis ---------- */
 // Colours: orange = gastos, blue = ingresos (validated for colour-blindness in light and dark).
-const RANGES = [["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "Este año"]];
+const RANGES = [["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "Este año"], ["24m", "24 meses"], ["all", "Todo"]];
 let ana = { range: "6m", type: "expense", cat: null };
 const TYPE_LABEL = { expense: "Gastos", income: "Ingresos" };
 
-function rangeMonths(r) {
+// first: the month of the oldest movement (only used by "all").
+function rangeMonths(r, first) {
   const now = todayISO().slice(0, 7);
-  const n = r === "ytd" ? Number(now.slice(5)) : parseInt(r, 10);
+  let n = r === "ytd" ? Number(now.slice(5)) : parseInt(r, 10);
+  if (r === "all") n = first && first < now ? (+now.slice(0, 4) - +first.slice(0, 4)) * 12 + (+now.slice(5) - +first.slice(5)) + 1 : 1;
   return Array.from({ length: n }, (_, i) => shiftMonth(now, i - n + 1));
 }
 const monthShort = (ym) => parseISO(ym + "-01").toLocaleDateString("es-ES", { month: "short" }).replace(".", "");
@@ -632,7 +645,8 @@ function columnChart(id, { labels, series, tips, every = 1, highlight = -1 }) {
       // Rounded data end, square at the baseline.
       svg += `<path class="s-${s.key}${highlight >= 0 && i !== highlight ? " dim" : ""}" d="M${x},${T + ph}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${T + ph}Z"/>`;
     });
-    if (i % every === 0 || i === n - 1) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
+    // The last label is forced only when it is far enough from the previous one not to overlap.
+    if (i % every === 0 || (i === n - 1 && (n - 1) % every >= Math.max(1, every * 0.75))) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
     svg += `<rect class="hit" data-chart="${id}" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${ph + Bm}" tabindex="0" role="button" aria-label="${esc(tips[i].title)}"/>`;
   }
   svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
@@ -677,7 +691,12 @@ function rankBars(rows, type, total, attr) {
 
 async function viewAnalisis() {
   const B = S.baseCurrency;
-  const months = rangeMonths(ana.range);
+  let first = null;
+  if (ana.range === "all") first = (await DB.all("transactions")).reduce((m, t) => (!m || t.date < m ? t.date : m), null)?.slice(0, 7);
+  const months = rangeMonths(ana.range, first);
+  // Long ranges: "sept 24" labels, about six of them.
+  const mLabel = (m) => (months.length > 12 ? `${monthShort(m)} ${m.slice(2, 4)}` : monthShort(m));
+  const every = months.length > 12 ? Math.ceil(months.length / 6) : months.length > 8 ? 2 : 1;
   const single = months.length === 1;
   const all = await DB.range("transactions", "date", `${months[0]}-01`, `${months[months.length - 1]}-31`);
   const rows = []; const missing = {};
@@ -689,7 +708,9 @@ async function viewAnalisis() {
   const filters = `<div class="filters">
     <div class="chips scroll" role="tablist">${RANGES.map(([k, l]) => `<button class="chip ${ana.range === k ? "on" : ""}" data-range="${k}" role="tab" aria-selected="${ana.range === k}">${l}</button>`).join("")}</div>
   </div>`;
-  const periodLabel = single ? monthLong(months[0]) : `${monthShort(months[0])} – ${monthLong(months[months.length - 1])}`;
+  const lastM = months[months.length - 1];
+  const periodLabel = single ? monthLong(months[0])
+    : `${monthShort(months[0])}${months[0].slice(0, 4) !== lastM.slice(0, 4) ? " " + months[0].slice(0, 4) : ""} – ${monthLong(lastM)}`;
 
   if (!all.length) return `<section class="view wrap"><h2>Análisis</h2><p class="sub">${periodLabel}</p>${filters}
     <div class="card empty"><p><b>Sin movimientos en este periodo.</b></p><p class="mute">Apunta gastos e ingresos en la pestaña Entrada y aquí verás el desglose.</p></div></section>`;
@@ -710,13 +731,13 @@ async function viewAnalisis() {
     rows.forEach(({ t, v }) => { const x = per[months.indexOf(t.date.slice(0, 7))]; if (x) t.type === "expense" ? (x.e += v) : (x.i += v); });
     trend = `<h3>Evolución mensual</h3><div class="card">
       ${columnChart("trend", {
-        labels: per.map((x) => monthShort(x.m)),
+        labels: per.map((x) => mLabel(x.m)),
         series: [{ key: "expense", name: "Gastos", values: per.map((x) => x.e) }, { key: "income", name: "Ingresos", values: per.map((x) => x.i) }],
         tips: per.map((x) => ({ title: monthLong(x.m), rows: [["expense", "gastos", fmtMoney(x.e, B)], ["income", "ingresos", fmtMoney(x.i, B)], ["", "neto", fmtMoney(x.i - x.e, B, true)]] })),
-        every: per.length > 8 ? 2 : 1,
+        every,
       })}
       <details class="tablev"><summary>Ver tabla</summary><table><thead><tr><th>Mes</th><th>Gastos</th><th>Ingresos</th><th>Neto</th></tr></thead><tbody>
-        ${per.map((x) => `<tr><td>${monthShort(x.m)}</td><td>${fmtCompact(x.e)}</td><td>${fmtCompact(x.i)}</td><td>${(x.i - x.e >= 0 ? "+" : "−") + fmtCompact(Math.abs(x.i - x.e))}</td></tr>`).join("")}
+        ${per.map((x) => `<tr><td>${mLabel(x.m)}</td><td>${fmtCompact(x.e)}</td><td>${fmtCompact(x.i)}</td><td>${(x.i - x.e >= 0 ? "+" : "−") + fmtCompact(Math.abs(x.i - x.e))}</td></tr>`).join("")}
       </tbody></table></details></div>`;
   } else {
     const days = new Date(+months[0].slice(0, 4), +months[0].slice(5), 0).getDate();
@@ -752,9 +773,9 @@ async function viewAnalisis() {
     if (!single) {
       const per = months.map((m) => inCat.filter((r) => r.t.date.startsWith(m)).reduce((a, r) => a + r.v, 0));
       catTrend = `<p class="lbl">Por mes</p>${columnChart("cattrend", {
-        labels: months.map(monthShort), series: [{ key: ana.type, name: cat.name, values: per }],
+        labels: months.map(mLabel), series: [{ key: ana.type, name: cat.name, values: per }],
         tips: months.map((m, i) => ({ title: monthLong(m), rows: [[ana.type, cat.name, fmtMoney(per[i], B)]] })),
-        every: months.length > 8 ? 2 : 1,
+        every,
       })}`;
     }
     const top = inCat.sort((a, b) => b.v - a.v).slice(0, 5).map((r) => r.t);
@@ -791,6 +812,82 @@ function bindAnalisis() {
   $("#undrill") && ($("#undrill").onclick = () => { ana.cat = null; render(); });
   $$("[data-tx]").forEach((b) => (b.onclick = async () => openTxForm(await DB.get("transactions", b.dataset.tx))));
   bindCharts();
+}
+
+/* ---------- importar de Money Lover ---------- */
+const catLabel = (id) => { const c = CATS.find((x) => x.id === id); if (!c) return id; const p = c.parentId && CATS.find((x) => x.id === c.parentId); return p ? `${p.name} › ${c.name}` : c.name; };
+// Our category for an id, falling back to "Otros" if it no longer exists.
+function resolveTarget(target, type) {
+  let c = CATS.find((x) => x.id === target && x.type === type);
+  if (!c) c = CATS.find((x) => x.id === (type === "income" ? "inc:otros" : "exp:otros")) || parents(type)[0];
+  return c.parentId ? { categoryId: c.parentId, subId: c.id } : { categoryId: c.id, subId: null };
+}
+function catOptions(type, selected, withAuto) {
+  const opts = withAuto ? [`<option value="auto" ${selected === "auto" ? "selected" : ""}>Automático según la nota</option>`] : [];
+  parents(type).forEach((p) => {
+    opts.push(`<option value="${esc(p.id)}" ${p.id === selected ? "selected" : ""}>${esc(p.name)}</option>`);
+    children(p.id).forEach((c) => opts.push(`<option value="${esc(c.id)}" ${c.id === selected ? "selected" : ""}>${esc(p.name)} › ${esc(c.name)}</option>`));
+  });
+  return opts.join("");
+}
+
+async function openMlImport(file) {
+  let list;
+  try { list = MoneyLover.extract(JSON.parse(await file.text())); } catch { toast("No se pudo leer el archivo"); return; }
+  if (!list.length) { toast("No encuentro movimientos de Money Lover en el archivo"); return; }
+  const info = MoneyLover.analyse(list);
+  const existing = new Set((await DB.all("transactions")).filter((t) => t.source === "moneylover").map((t) => t.id));
+  const fresh = list.filter((t) => !existing.has("ml:" + t._id));
+  const saved = (await DB.get("meta", "mlMapping")) || {};
+  const mapping = {}, currencies = {};
+  info.categories.forEach((c) => (mapping[c.id] = saved.map?.[c.id] || MoneyLover.defaultTarget(c.name, c.type)));
+  info.accounts.forEach((a) => (currencies[a.id] = saved.currencies?.[a.id] || S.baseCurrency));
+  const future = fresh.filter((t) => t.displayDate.slice(0, 10) > todayISO()).length;
+  const B = S.baseCurrency;
+  const d = $("#form");
+  const ruleText = (name) => (MoneyLover.autoDescription(name) || []).map(([re, id]) => `${re ? re.replace(/\\b/g, "").replace(/\|/g, " / ").replace(/\.\?/g, "").replace(/ \?/g, " ") : "resto"} → ${catLabel(id)}`).join(" · ");
+  const row = (c) => `<div class="mlrow">
+      <div class="mlname"><b>${esc(c.name)}</b><span class="mute">${c.count} · ${fmtCompact(c.total)}</span></div>
+      <select class="field" data-map="${esc(c.id)}">${catOptions(c.type, mapping[c.id], !!MoneyLover.autoDescription(c.name))}</select>
+      ${MoneyLover.autoDescription(c.name) ? `<p class="hint mlrule" data-rule="${esc(c.id)}" ${mapping[c.id] === "auto" ? "" : "hidden"}>${esc(ruleText(c.name))}</p>` : ""}
+    </div>`;
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Importar de Money Lover</b><span style="width:70px"></span></div>
+    <div class="card mlsum">
+      <p><b>${info.count.toLocaleString("es-ES")} movimientos</b> · ${fmtDay(info.from)} ${info.from.slice(0, 4)} – ${fmtDay(info.to)} ${info.to.slice(0, 4)}</p>
+      ${existing.size ? `<p class="mute">${(info.count - fresh.length).toLocaleString("es-ES")} ya estaban importados y se saltarán.</p>` : ""}
+      ${future ? `<p class="mute">${future} tienen fecha futura (gastos ya planificados); se importan igual.</p>` : ""}
+    </div>
+    <p class="lbl">Moneda de cada cartera</p>
+    ${info.accounts.map((a) => `<div class="mlrow"><div class="mlname"><b>${esc(a.name)}</b><span class="mute">${a.count} movimientos</span></div>
+      <select class="field" data-cur="${esc(a.id)}">${Object.keys(CURRENCIES).map((c) => `<option ${c === currencies[a.id] ? "selected" : ""}>${c}</option>`).join("")}</select></div>`).join("")}
+    <p class="lbl">Ingresos: categoría de Money Lover → tu categoría</p>
+    ${info.categories.filter((c) => c.type === "income").map(row).join("")}
+    <p class="lbl">Gastos: categoría de Money Lover → tu categoría</p>
+    ${info.categories.filter((c) => c.type === "expense").map(row).join("")}
+    <p class="hint">"Automático según la nota" mira palabras de la nota (p. ej. "grab" → Grab/taxi). La nota original se conserva siempre. Este emparejamiento se recuerda para la próxima vez.</p>
+    <button type="button" class="btn primary full" data-act="go" ${fresh.length ? "" : "disabled"}>${fresh.length ? `Importar ${fresh.length.toLocaleString("es-ES")} movimientos` : "Nada nuevo que importar"}</button>
+  </div>`;
+  $$("[data-map]", d).forEach((sel) => (sel.onchange = () => {
+    mapping[sel.dataset.map] = sel.value;
+    const r = $(`[data-rule="${CSS.escape(sel.dataset.map)}"]`, d); if (r) r.hidden = sel.value !== "auto";
+  }));
+  $$("[data-cur]", d).forEach((sel) => (sel.onchange = () => (currencies[sel.dataset.cur] = sel.value)));
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("[data-act=go]", d).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Importando…";
+    await DB.put("meta", { key: "mlMapping", map: { ...(saved.map || {}), ...mapping }, currencies: { ...(saved.currencies || {}), ...currencies } });
+    const recs = MoneyLover.convert(fresh, mapping, currencies, resolveTarget);
+    await DB.putMany("transactions", recs);
+    const used = [...new Set(recs.map((r) => r.currency))].filter((c) => !S.currencies.includes(c));
+    if (used.length) { S.currencies.push(...used); await saveSettings(); }
+    d.close();
+    toast(`${recs.length.toLocaleString("es-ES")} movimientos importados`);
+    ana = { range: "12m", type: "expense", cat: null };
+    location.hash = "#analisis"; render();
+    if (await syncFx()) render();
+  };
+  d.showModal(); d.scrollTop = 0;
 }
 
 /* ---------- router ---------- */

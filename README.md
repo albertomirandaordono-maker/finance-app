@@ -29,6 +29,7 @@ Los importes se guardan siempre en su moneda original. La conversión a la moned
 - [x] **Paso 2**: Entrada: formulario de gastos e ingresos, lista, editar y borrar
 - [x] **Paso 3**: Multimoneda: tipos de cambio del BCE (frankfurter.app) con corrección manual
 - [x] **Paso 4**: Análisis: desglose por categoría, serie temporal, ingresos vs gastos
+- [x] **Extra**: importador de Money Lover (Ajustes → Importar de Money Lover)
 - [ ] **Paso 5**: Presupuesto mensual por categoría, actual y futuro
 - [ ] **Paso 6**: Evaluación: on/off track, mayores desviaciones, gastos e ingresos inesperados
 - [ ] **Paso 7**: Exportar e importar CSV

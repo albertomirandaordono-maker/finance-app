@@ -215,3 +215,12 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .drill-head > b{font-size:20px}
 .small{font-size:13px;margin:2px 0 0}
 .drill .lbl{margin-top:16px}
+
+/* Money Lover import */
+.mlsum p{margin:2px 0}
+.mlrow{padding:8px 0;border-bottom:1px solid var(--line)}
+.mlname{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px}
+.mlname .mute{font-size:13px;white-space:nowrap}
+.mlrow .field{min-height:40px;padding:8px 34px 8px 10px;font-size:15px}
+.mlrule{margin-top:6px}
+.btn:disabled{opacity:.5}
