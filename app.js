@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.8";
+const APP_VERSION = "1.0.0-paso6.9";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -434,7 +434,7 @@ async function viewEntrada() {
   return `<section class="view wrap">
     <div class="monthnav">
       <button class="iconbtn" id="mprev" aria-label="Mes anterior">${I.back}</button>
-      <h2>${monthLabel(parseISO(month + "-01"))}</h2>
+      <button type="button" class="mpick" id="mpick" aria-label="Elegir mes"><h2>${monthLabel(parseISO(month + "-01"))}</h2><span class="mpick-caret" aria-hidden="true">▾</span></button>
       <button class="iconbtn" id="mnext" aria-label="Mes siguiente">${I.chev}</button>
     </div>
     ${isNow ? "" : `<p class="center"><button class="linkbtn" id="mnow">Volver al mes actual</button></p>`}
@@ -535,6 +535,7 @@ function bindEntrada() {
   };
   q.onkeydown = (e) => { if (e.key === "Enter") q.blur(); };
   $("#qclear").onclick = () => { searchQ = ""; render(); };
+  $("#mpick").onclick = async () => { const m = await pickMonth(month); if (m && m !== month) { month = m; render(); } };
   $("#mprev").onclick = () => { month = shiftMonth(month, -1); render(); };
   $("#mnext").onclick = () => { month = shiftMonth(month, 1); render(); };
   $("#mnow") && ($("#mnow").onclick = () => { month = todayISO().slice(0, 7); render(); });
@@ -819,13 +820,13 @@ function stackChart(id, { labels, stacks, legend, tips, every = 1 }) {
       // 1px surface gap between segments; only the top segment gets rounded corners.
       const top = y1 + (last ? 0 : 0.5), bot = y0 - (j ? 0.5 : 0);
       if (bot - top < 0.3) return;
-      svg += `<path class="c${seg.slot}" d="M${x},${bot}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${bot}Z"/>`;
+      svg += `<path class="${seg.cls || "c" + seg.slot}" d="M${x},${bot}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${bot}Z"/>`;
     });
     if (i % every === 0) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
     svg += `<rect class="hit" data-chart="${id}" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${ph + Bm}" tabindex="0" role="button" aria-label="${esc(tips[i].title)}"/>`;
   }
   svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
-  const leg = legend.length ? `<div class="legend">${legend.map((l) => `<span><i class="sw c${l.slot}"></i>${esc(l.name)}</span>`).join("")}</div>` : "";
+  const leg = legend.length ? `<div class="legend">${legend.map((l) => `<span><i class="sw ${l.cls || "c" + l.slot}"></i>${esc(l.name)}</span>`).join("")}</div>` : "";
   return `${leg}<div class="chart" id="${id}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Columnas por categoría">${svg}</svg><div class="tip" hidden></div></div>`;
 }
 
@@ -1245,7 +1246,46 @@ async function viewComparar() {
     </div>`;
   }
 
-  return `<p class="sub">Comparado al mismo día · ${sav ? "ahorro (ingresos − gastos)" : lower} en ${B}</p>${typeSeg(true)}${missingNote(missing, nMissing)}${mtdBlock}${ytdBlock}${yearsBlock}`;
+  // ----- Por año, en columnas apiladas (años completos; el actual hasta hoy) -----
+  const allYears = [...new Set(rows.map((r) => +r.t.date.slice(0, 4)))].sort((a, b) => a - b);
+  let stackBlock = "";
+  if (allYears.length > 1) {
+    const firstDate = rows.reduce((m, r) => (r.t.date < m ? r.t.date : m), "9999");
+    const partialY = (y) => y === Y || (y === +firstDate.slice(0, 4) && firstDate.slice(5, 7) > "01");
+    const labels = allYears.map((y) => `${String(y).slice(2)}${partialY(y) ? "*" : ""}`);
+    let stacks, legend, tips;
+    if (sav) {
+      // Each year's income, split into what was spent and what was saved.
+      const per = allYears.map((y) => {
+        const rs = conv.rows.filter((r) => r.t.date.startsWith(String(y)));
+        const inc = rs.filter((r) => r.t.type === "income").reduce((a, r) => a + r.v, 0), exp = rs.filter((r) => r.t.type === "expense").reduce((a, r) => a + r.v, 0);
+        return { inc, exp, s: inc - exp };
+      });
+      stacks = per.map((p) => [{ cls: "s-expense", v: p.exp }, { cls: "s-savings", v: Math.max(0, p.s) }]);
+      legend = [{ cls: "s-expense", name: "Gastado" }, { cls: "s-savings", name: "Ahorrado" }];
+      tips = per.map((p, i) => ({ title: `${allYears[i]}${partialY(allYears[i]) ? (allYears[i] === Y ? " (hasta hoy)" : " (incompleto)") : ""}`,
+        rows: [["income", "ingresos", fmtMoney(p.inc, B)], ["expense", "gastado", fmtMoney(p.exp, B)], ["savings", `ahorrado${p.inc > 0 ? ` (${Math.round((p.s / p.inc) * 100)}%)` : ""}`, fmtMoney(p.s, B)]] }));
+    } else {
+      const slots = colorSlots(rows);
+      const per = allYears.map(() => ({})), tot = {};
+      rows.forEach((r) => { const k = slots[r.t.categoryId] ? r.t.categoryId : "_rest", i = allYears.indexOf(+r.t.date.slice(0, 4)); per[i][k] = (per[i][k] || 0) + r.v; tot[k] = (tot[k] || 0) + r.v; });
+      const order = Object.keys(tot).sort((a, b) => (a === "_rest") - (b === "_rest") || tot[b] - tot[a]);
+      const slotOf = (k) => (k === "_rest" ? 0 : slots[k]), nameOf = (k) => (k === "_rest" ? "Resto" : catName(k));
+      stacks = per.map((o) => order.filter((k) => o[k] > 0).map((k) => ({ slot: slotOf(k), v: o[k] })));
+      legend = order.map((k) => ({ slot: slotOf(k), name: nameOf(k) }));
+      tips = per.map((o, i) => { const parts = order.filter((k) => o[k] > 0), total = parts.reduce((a, k) => a + o[k], 0);
+        return { title: `${allYears[i]}${partialY(allYears[i]) ? (allYears[i] === Y ? " (hasta hoy)" : " (incompleto)") : ""}`,
+          rows: [...parts.map((k) => ["c" + slotOf(k), nameOf(k), fmtMoney(o[k], B)]), ["", "total", fmtMoney(total, B)]] }; });
+    }
+    const partials = allYears.filter(partialY).map((y) => (y === Y ? `${y} va hasta hoy` : `${y} está incompleto en tus datos`));
+    stackBlock = `<h3>${sav ? "Ahorro" : TYPE_LABEL[type]} por año</h3>
+    <div class="card">
+      ${stackChart("ystack", { labels, stacks, legend, tips })}
+      <p class="hint">${sav ? "Cada columna son los ingresos del año: la parte naranja se gastó y la verde se ahorró. " : "Años completos, por categoría. "}* ${partials.join("; ")}.</p>
+    </div>`;
+  }
+
+  return `<p class="sub">Comparado al mismo día · ${sav ? "ahorro (ingresos − gastos)" : lower} en ${B}</p>${typeSeg(true)}${missingNote(missing, nMissing)}${mtdBlock}${ytdBlock}${yearsBlock}${stackBlock}`;
 }
 
 function bindAnalisis() {
@@ -1886,6 +1926,35 @@ async function openMlImport(file) {
     if (await syncFx()) render();
   };
   d.showModal(); d.scrollTop = 0;
+}
+
+/* ---------- selector de mes (Entrada) ---------- */
+// Years (newest first) with a grid of 12 months; months with movements show how many.
+// Resolves with "YYYY-MM", or null if closed.
+async function pickMonth(current) {
+  const count = {};
+  (await DB.all("transactions")).forEach((t) => { const m = t.date.slice(0, 7); count[m] = (count[m] || 0) + 1; });
+  const now = todayISO().slice(0, 7), months = Object.keys(count).sort();
+  const y0 = +(months[0] || now).slice(0, 4), y1 = Math.max(+now.slice(0, 4), +(months[months.length - 1] || now).slice(0, 4));
+  let html = "";
+  for (let y = y1; y >= y0; y--) {
+    const n = MONTHS_SHORT.reduce((a, _, i) => a + (count[`${y}-${pad(i + 1)}`] || 0), 0);
+    html += `<div class="mp-year" id="mpy${y}"><p class="mp-yh"><b>${y}</b><span class="mute">${n ? `${n.toLocaleString("es-ES")} mov.` : ""}</span></p><div class="mp-grid">
+      ${MONTHS_SHORT.map((name, i) => { const ym = `${y}-${pad(i + 1)}`, c = count[ym] || 0;
+        return `<button value="${ym}" class="mp-m ${ym === current ? "on" : ""} ${c ? "" : "empty"} ${ym === now ? "now" : ""}"><span>${capFirst(name)}</span><small>${c || "·"}</small></button>`; }).join("")}
+    </div></div>`;
+  }
+  return new Promise((resolve) => {
+    const d = $("#sheet");
+    d.innerHTML = `<form method="dialog" class="sheet mpsheet">
+      <div class="mp-top"><p class="sheet-title">Elegir mes</p><button value="${now}" class="linkbtn">Mes actual</button></div>
+      <div class="mp-scroll">${html}</div>
+      <button value="" class="sheet-btn cancel">Cancelar</button></form>`;
+    d.onclose = () => resolve(d.returnValue || null);
+    d.returnValue = ""; d.showModal();
+    const sel = $(".mp-m.on", d) || $(`#mpy${current.slice(0, 4)}`, d);
+    if (sel) { const sc = $(".mp-scroll", d); sc.scrollTop = sel.closest(".mp-year").offsetTop - sc.offsetTop - 8; }
+  });
 }
 
 /* ---------- importar de My Wallet+ ---------- */
