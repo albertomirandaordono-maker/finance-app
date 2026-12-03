@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.1";
+const APP_VERSION = "1.0.0-paso6.2";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -1125,7 +1125,9 @@ function planOf(items, ym, type) {
 // Actual amounts per month, by category and by subcategory, in the base currency.
 // Movements dated after today (planned in advance) are left out: they have not happened yet.
 async function actualsByMonth(fromYM, toYM) {
-  const list = await DB.range("transactions", "date", `${fromYM}-01`, [`${toYM}-31`, todayISO()].sort()[0]);
+  const lo = `${fromYM}-01`, hi = [`${toYM}-31`, todayISO()].sort()[0];
+  if (lo > hi) return {}; // a future month: nothing has happened yet
+  const list = await DB.range("transactions", "date", lo, hi);
   const out = {};
   list.forEach((t) => {
     const v = toBase(t); if (v == null) return;
