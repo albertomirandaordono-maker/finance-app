@@ -28,6 +28,8 @@ header.top .wrap{display:flex;align-items:center;gap:12px;height:56px}
 .mark{width:32px;height:32px;border-radius:8px;background:var(--acc);display:flex;align-items:flex-end;justify-content:center;gap:3px;padding:7px;flex:none}
 .mark i{display:block;width:4px;border-radius:1px;background:var(--acc-ink)}
 .mark i:nth-child(1){height:7px}.mark i:nth-child(2){height:12px}.mark i:nth-child(3){height:17px}
+.curbtn{font:inherit;font-size:13px;font-weight:700;letter-spacing:.04em;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;min-width:52px}
+.curbtn:active{transform:scale(.96)}
 header h1{font-size:19px;margin:0;flex:1;letter-spacing:-.01em}
 .iconbtn{border:0;background:transparent;width:44px;height:44px;border-radius:12px;display:grid;place-items:center;flex:none;color:var(--ink)}
 .iconbtn:active{background:var(--soft)}

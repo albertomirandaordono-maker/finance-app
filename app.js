@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.6";
+const APP_VERSION = "1.0.0-paso6.7";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -162,7 +162,9 @@ const VIEWS = {
 async function viewSettings() {
   const counts = {};
   for (const s of ["transactions", "budgets"]) counts[s] = await DB.count(s);
-  counts.ml = (await DB.all("transactions")).filter((t) => t.source === "moneylover").length;
+  const allTx = await DB.all("transactions");
+  counts.ml = allTx.filter((t) => t.source === "moneylover").length;
+  counts.mw = allTx.filter((t) => t.source === "mywallet").length;
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
   const others = Object.keys(CURRENCIES).filter((c) => !S.currencies.includes(c));
   const nExp = parents("expense").length, nInc = parents("income").length;
@@ -217,6 +219,9 @@ async function viewSettings() {
       <button class="btn full" id="mlimport">Importar de Money Lover</button>
       <input type="file" id="mlfile" accept="application/json,.json,text/plain" hidden>
       ${counts.ml ? `<button class="btn danger full" id="mlundo">Deshacer importación de Money Lover (${counts.ml.toLocaleString("es-ES")})</button>` : ""}
+      <button class="btn full" id="mwimport">Importar de My Wallet+</button>
+      <input type="file" id="mwfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+      ${counts.mw ? `<button class="btn danger full" id="mwundo">Deshacer importación de My Wallet+ (${counts.mw.toLocaleString("es-ES")})</button>` : ""}
       <p class="hint">La copia es un archivo .json con todos tus datos. La exportación a CSV llegará en el paso 7.</p>
       <button class="btn danger full" id="wipe">Borrar todos los datos</button>
     </div>
@@ -256,6 +261,13 @@ function bindSettings() {
   $("#export").onclick = exportBackup;
   $("#mlimport").onclick = () => $("#mlfile").click();
   $("#mlfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMlImport(f); };
+  $("#mwimport").onclick = () => $("#mwfile").click();
+  $("#mwfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMwImport(f); };
+  $("#mwundo") && ($("#mwundo").onclick = async () => {
+    const ids = (await DB.all("transactions")).filter((t) => t.source === "mywallet").map((t) => t.id);
+    if (!(await confirmBox(`Se borrarán los ${ids.length.toLocaleString("es-ES")} movimientos importados de My Wallet+. Lo demás no se toca.`, "Borrar importados", true))) return;
+    await DB.delMany("transactions", ids); toast("Importación deshecha"); render();
+  });
   $("#mlundo") && ($("#mlundo").onclick = async () => {
     const ids = (await DB.all("transactions")).filter((t) => t.source === "moneylover").map((t) => t.id);
     if (!(await confirmBox(`Se borrarán los ${ids.length.toLocaleString("es-ES")} movimientos importados de Money Lover. Lo que hayas apuntado a mano no se toca.`, "Borrar importados", true))) return;
@@ -1876,6 +1888,85 @@ async function openMlImport(file) {
   d.showModal(); d.scrollTop = 0;
 }
 
+/* ---------- importar de My Wallet+ ---------- */
+const ruleSummary = (rules) => (rules || []).map(([re, id]) => `${re ? re.replace(/\\b/g, "").replace(/\|/g, " / ").replace(/\[(.)(.)\]/g, "$1") : "resto"} → ${catLabel(id)}`).join(" · ");
+const dayLong = (iso) => parseISO(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+const dayBefore = (iso) => { const d = parseISO(iso); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+
+async function openMwImport(file) {
+  let list;
+  try { list = await MyWallet.extract(await file.arrayBuffer()); } catch (e) { toast(e.message || "No se pudo leer el archivo"); return; }
+  if (!list.length) { toast("No encuentro movimientos en el archivo"); return; }
+  const info = MyWallet.analyse(list);
+  const all = await DB.all("transactions");
+  const existing = new Set(all.filter((t) => t.source === "mywallet").map((t) => t.id));
+  // Where the other data starts (Money Lover or typed by hand): by default import only what comes before, so nothing is counted twice.
+  const firstOther = all.filter((t) => t.source !== "mywallet").reduce((m, t) => (!m || t.date < m ? t.date : m), null);
+  const overlap = firstOther && firstOther <= info.to;
+  const saved = (await DB.get("meta", "mwMapping")) || {};
+  const mapping = {};
+  info.categories.forEach((c) => (mapping[c.id] = saved.map?.[c.id] || MyWallet.defaultTarget(c.id, c.type)));
+  let cut = overlap ? dayBefore(firstOther) : info.to;
+  const B = S.baseCurrency, d = $("#form"), curs = info.currencies.join(", ");
+  const row = (c) => `<div class="mlrow">
+      <div class="mlname"><b>${esc(c.name)}</b><span class="mute">${c.count} · ${fmtCompact(c.total)} ${esc(curs)}</span></div>
+      <select class="field" data-map="${esc(c.id)}">${catOptions(c.type, mapping[c.id], !!MyWallet.autoDescription(c.id))}</select>
+      ${MyWallet.autoDescription(c.id) ? `<p class="hint mlrule" data-rule="${esc(c.id)}" ${mapping[c.id] === "auto" ? "" : "hidden"}>${esc(ruleSummary(MyWallet.autoDescription(c.id)))}</p>` : ""}
+    </div>`;
+  const pick = () => list.filter((r) => r.date <= cut && !existing.has(r.id));
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Importar de My Wallet+</b><span style="width:70px"></span></div>
+    <div class="card mlsum">
+      <p><b>${info.count.toLocaleString("es-ES")} movimientos</b> · ${dayLong(info.from)} – ${dayLong(info.to)}</p>
+      <p class="mute">Se guardan en ${esc(curs)}, tal cual. La app los pasa a ${esc(B)} (o a la moneda que elijas arriba) con el tipo del BCE de cada día.</p>
+      ${existing.size ? `<p class="mute">${existing.size.toLocaleString("es-ES")} ya estaban importados y se saltarán.</p>` : ""}
+    </div>
+    <p class="lbl">Importar hasta</p>
+    <div class="card">
+      <input type="date" class="field" id="mwcut" value="${cut}" min="${info.from}" max="${info.to}">
+      ${overlap ? `<p class="hint">Tus otros movimientos (Money Lover) empiezan el ${dayLong(firstOther)}. Desde ahí My Wallet+ repite lo mismo, así que por defecto se importa solo lo anterior.</p>` : ""}
+    </div>
+    <p class="lbl">Ingresos: categoría de My Wallet+ → tu categoría</p>
+    ${info.categories.filter((c) => c.type === "income").map(row).join("")}
+    <p class="lbl">Gastos: categoría de My Wallet+ → tu categoría</p>
+    ${info.categories.filter((c) => c.type === "expense").map(row).join("")}
+    <p class="hint">"Automático según la nota" mira palabras de la descripción (p. ej. "hawker" → Hawker/kopitiam). La descripción original se guarda como nota. Este emparejamiento se recuerda para la próxima vez.</p>
+    <button type="button" class="btn primary full" data-act="go"></button>
+  </div>`;
+  const go = $("[data-act=go]", d);
+  const upd = () => { const n = pick().length; go.disabled = !n; go.textContent = n ? `Importar ${n.toLocaleString("es-ES")} movimientos` : "Nada nuevo que importar"; };
+  upd();
+  $("#mwcut", d).onchange = (e) => { cut = e.target.value || info.to; upd(); };
+  $$("[data-map]", d).forEach((sel) => (sel.onchange = () => {
+    mapping[sel.dataset.map] = sel.value;
+    const r = $(`[data-rule="${CSS.escape(sel.dataset.map)}"]`, d); if (r) r.hidden = sel.value !== "auto";
+  }));
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = "Importando…";
+    await DB.put("meta", { key: "mwMapping", map: { ...(saved.map || {}), ...mapping } });
+    const recs = MyWallet.convert(pick(), mapping, resolveTarget);
+    await DB.putMany("transactions", recs);
+    const used = [...new Set(recs.map((r) => r.currency))].filter((c) => !S.currencies.includes(c));
+    if (used.length) { S.currencies.push(...used); await saveSettings(); }
+    d.close();
+    toast(`${recs.length.toLocaleString("es-ES")} movimientos importados`);
+    ana = { view: "resumen", range: "all", type: "expense", cat: null, gran: "month" };
+    location.hash = "#analisis"; render();
+    if (await syncFx()) render();
+  };
+  d.showModal(); d.scrollTop = 0;
+}
+
+/* ---------- moneda de la app (botón de arriba) ---------- */
+// One tap cycles through your currencies (SGD → EUR → CNY → SGD…). Everything is shown converted to it.
+async function cycleBase() {
+  const list = S.currencies.length ? S.currencies : [S.baseCurrency];
+  S.baseCurrency = list[(list.indexOf(S.baseCurrency) + 1) % list.length];
+  await saveSettings(); toast(`Todo en ${S.baseCurrency}`); render();
+  if (await syncFx()) render();
+}
+
 /* ---------- router ---------- */
 const BINDERS = { evaluacion: bindEvaluacion, presupuesto: bindPresupuesto, analisis: bindAnalisis, entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
 function route() { const r = location.hash.slice(1); return VIEWS[r] ? r : "entrada"; }
@@ -1888,12 +1979,14 @@ async function render() {
   const tab = r === "categorias" ? "ajustes" : r;
   $$("#tabs a").forEach((a) => a.setAttribute("aria-current", a.dataset.r === tab ? "page" : "false"));
   $("#gear").setAttribute("aria-current", tab === "ajustes" ? "page" : "false");
+  $("#curbtn").textContent = S.baseCurrency;
   scrollTo(0, y);
 }
 
 async function start() {
   $("#tabs").innerHTML = TABS.map(([k, label]) => `<a href="#${k}" data-r="${k}">${I[k]}<span>${label}</span></a>`).join("");
   $("#gear").innerHTML = I.gear;
+  $("#curbtn").onclick = cycleBase;
   try {
     await DB.open(); await seedIfNeeded(); await load(); applyTheme();
   } catch (e) {
