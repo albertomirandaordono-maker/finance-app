@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.9";
+const APP_VERSION = "1.0.0-paso6.10";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -690,9 +690,9 @@ function openTxForm(t) {
 function rangeList(first) {
   const Y = +todayISO().slice(0, 4), fy = first ? +first.slice(0, 4) : Y;
   const past = []; for (let y = Y - 1; y >= fy; y--) past.push([`y${y}`, String(y)]);
-  const since = []; for (let y = fy; y < Y; y++) since.push([`from${y}`, `Desde ${y}`]);
+  const since = []; for (let y = Y - 1; y >= fy; y--) since.push([`from${y}`, `Desde ${y}`]);
   return [["1w", "Esta semana"], ["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "YTD"],
-    ...past, ...since, ["24m", "24 meses"], ["all", "Todo"]];
+    ...past, ...since, ["all", "Todo"]];
 }
 let ana = { view: "resumen", range: "6m", type: "expense", cat: null, gran: "month" };
 const TYPE_LABEL = { expense: "Gastos", income: "Ingresos", savings: "Ahorro" };
@@ -1001,6 +1001,49 @@ async function viewResumen() {
           every: Math.max(1, Math.ceil(weeks.length / 5)),
         })}
         <p class="hint">Gasto medio por semana: <b>${fmtMoney(avgE, B)}</b> · ${weeks.length} semanas</p></div>`;
+    } else if (ana.range === "all" || /^from\d{4}$/.test(ana.range)) {
+      // Since a year, or everything: one column per year, plus the savings line.
+      const today = todayISO(), y0 = +months[0].slice(0, 4), y1 = +lastM.slice(0, 4);
+      const firstData = rows.reduce((m, r) => (r.t.date < m ? r.t.date : m), "9999");
+      const per = []; for (let y = y0; y <= y1; y++) per.push({ y, e: 0, i: 0 });
+      rows.forEach(({ t, v }) => { const x = per[+t.date.slice(0, 4) - y0]; if (x) t.type === "expense" ? (x.e += v) : (x.i += v); });
+      // Years that aren't complete: the current one, and the first one if the data starts after January.
+      const partial = (y) => y === +today.slice(0, 4) || (y === +firstData.slice(0, 4) && firstData.slice(5, 7) > "01");
+      const yLabel = (y) => `${String(y).slice(2)}${partial(y) ? "*" : ""}`;
+      const yTitle = (y) => `${y}${y === +today.slice(0, 4) ? " (hasta hoy)" : partial(y) ? " (incompleto)" : ""}`;
+      const notes = per.filter((x) => partial(x.y)).map((x) => (x.y === +today.slice(0, 4) ? `${x.y} va hasta hoy` : `${x.y} empieza en ${monthLong(firstData.slice(0, 7)).split(" ")[0]}`));
+      trend = `<h3>Evolución anual</h3><div class="card">
+        ${columnChart("trend", {
+          labels: per.map((x) => yLabel(x.y)), series: twoSeries(per),
+          line: { key: "savings", name: "Ahorro", values: per.map((x) => x.i - x.e) },
+          tips: per.map((x) => ({ title: yTitle(x.y), rows: tipRows(x) })),
+        })}
+        ${notes.length ? `<p class="hint">* ${notes.join("; ")}.</p>` : ""}
+        <details class="tablev"><summary>Ver tabla</summary><table><thead><tr><th>Año</th><th>Gastos</th><th>Ingresos</th><th>Neto</th></tr></thead><tbody>
+          ${per.map((x) => `<tr><td>${x.y}${partial(x.y) ? "*" : ""}</td><td>${fmtCompact(x.e)}</td><td>${fmtCompact(x.i)}</td><td>${(x.i - x.e >= 0 ? "+" : "−") + fmtCompact(Math.abs(x.i - x.e))}</td></tr>`).join("")}
+        </tbody></table></details></div>`;
+      if (ana.range === "all") {
+        const best = per.reduce((b, x) => (!partial(x.y) && (!b || x.i - x.e > b.i - b.e) ? x : b), null);
+        trend += `<h3>Ahorro anual</h3><div class="card">
+          ${columnChart("ysav", {
+            labels: per.map((x) => yLabel(x.y)), series: [{ key: "savings", name: "Ahorro del año", values: per.map((x) => x.i - x.e) }],
+            tips: per.map((x) => ({ title: yTitle(x.y), rows: [["savings", `ahorro${x.i > 0 ? ` (${Math.round(((x.i - x.e) / x.i) * 100)}% de los ingresos)` : ""}`, fmtMoney(x.i - x.e, B, true)]] })),
+          })}
+          ${best ? `<p class="hint">Tu mejor año completo: <b>${best.y}</b>, con ${fmtMoney(best.i - best.e, B)} ahorrados.</p>` : ""}</div>`;
+      }
+      // Cumulative savings, month by month.
+      const pm = months.map((m) => ({ m, e: 0, i: 0 }));
+      const mi = Object.fromEntries(months.map((m, k) => [m, k]));
+      rows.forEach(({ t, v }) => { const x = pm[mi[t.date.slice(0, 7)]]; if (x) t.type === "expense" ? (x.e += v) : (x.i += v); });
+      let acc = 0;
+      const cum = pm.map((x) => (acc += x.i - x.e));
+      const every = Math.max(1, Math.ceil(pm.length / 6));
+      trend += `<h3>Ahorro acumulado</h3><div class="card">
+        ${lineChart("cumsav", {
+          n: pm.length, series: [{ key: "savings", name: "Ahorro acumulado", values: cum }],
+          labelAt: (i) => (i % every === 0 ? `${monthShort(pm[i].m)} ${pm[i].m.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(pm[i].m)),
+        })}
+        <p class="hint">Desde ${monthLong(pm[0].m)} has ahorrado <b>${fmtMoney(acc, B, true)}</b>: ingresos menos gastos, mes a mes.</p></div>`;
     } else {
       const mLabel = (m) => (months.length > 12 ? `${monthShort(m)} ${m.slice(2, 4)}` : monthShort(m));
       const per = months.map((m) => ({ m, e: 0, i: 0 }));
@@ -1015,18 +1058,6 @@ async function viewResumen() {
         <details class="tablev"><summary>Ver tabla</summary><table><thead><tr><th>Mes</th><th>Gastos</th><th>Ingresos</th><th>Neto</th></tr></thead><tbody>
           ${per.map((x) => `<tr><td>${mLabel(x.m)}</td><td>${fmtCompact(x.e)}</td><td>${fmtCompact(x.i)}</td><td>${(x.i - x.e >= 0 ? "+" : "−") + fmtCompact(Math.abs(x.i - x.e))}</td></tr>`).join("")}
         </tbody></table></details></div>`;
-      // Everything, or since a year: cumulative savings month by month.
-      if (ana.range === "all" || /^from\d{4}$/.test(ana.range)) {
-        let acc = 0;
-        const cum = per.map((x) => (acc += x.i - x.e));
-        const every = Math.max(1, Math.ceil(per.length / 6));
-        trend += `<h3>Ahorro acumulado</h3><div class="card">
-          ${lineChart("cumsav", {
-            n: per.length, series: [{ key: "savings", name: "Ahorro acumulado", values: cum }],
-            labelAt: (i) => (i % every === 0 ? mLabel(per[i].m) : ""), tipTitle: (i) => capFirst(monthLong(per[i].m)),
-          })}
-          <p class="hint">Desde ${monthLong(per[0].m)} has ahorrado <b>${fmtMoney(acc, B, true)}</b>: ingresos menos gastos, mes a mes.</p></div>`;
-      }
     }
   } else {
     // Day by day (a month or this week), each bar split by category of the selected type.
