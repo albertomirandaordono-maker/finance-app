@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6";
+const APP_VERSION = "1.0.0-paso6.1";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -1490,21 +1490,35 @@ async function viewEvaluacion() {
   const weekTx = weekStart < `${Y}-01-01` ? await DB.range("transactions", "date", weekStart, `${Y}-12-31`) : all;
 
   // Figures for each period.
+  // Completed months from before the budget started (e.g. Jan–Nov 2026 when planning began in
+  // December) count with their actual amounts as if they had been the plan; later gaps stay out.
+  const firstPlan = (t) => items.filter((i) => i.type === t).map((i) => i.start).sort()[0] || "9999-12";
   const calc = (key) => {
     const per = PERIODS[key];
-    const full = expectedRange(items, per.from, per.end, "expense");
-    const toDate = expectedRange(items, per.from, today, "expense");
-    // Actual spending only in covered months, so a year with a plan from December is judged on December.
-    const cov = new Set(full.covered);
-    const txs = (key === "week" ? weekTx : all).filter((t) => t.date >= per.from && t.date <= today && cov.has(t.date.slice(0, 7)));
+    const full = expectedRange(items, per.from, per.end, "expense"), toDate = expectedRange(items, per.from, today, "expense");
+    const incFull = expectedRange(items, per.from, per.end, "income"), incToDate = expectedRange(items, per.from, today, "income");
+    const preMonths = (t, covered) => {
+      const out = new Set();
+      for (let m = per.from.slice(0, 7); m < cm && m <= per.end.slice(0, 7); m = shiftMonth(m, 1)) if (m < firstPlan(t) && !covered.includes(m)) out.add(m);
+      return out;
+    };
+    const preE = preMonths("expense", full.covered), preI = preMonths("income", incFull.covered);
+    const cov = new Set([...full.covered, ...preE]), covI = new Set([...incFull.covered, ...preI]);
+    const txs = (key === "week" ? weekTx : all).filter((t) => t.date >= per.from && t.date <= today);
     const { rows } = convertAll(txs);
-    const exp = rows.filter((r) => r.t.type === "expense"), inc = rows.filter((r) => r.t.type === "income");
-    const A = exp.reduce((a, r) => a + r.v, 0);
+    const exp = rows.filter((r) => r.t.type === "expense" && cov.has(r.t.date.slice(0, 7)));
+    const inc = rows.filter((r) => r.t.type === "income" && covI.has(r.t.date.slice(0, 7)));
+    const sumV = (l) => l.reduce((a, r) => a + r.v, 0);
+    const A = sumV(exp);
     const byCat = {}; exp.forEach((r) => (byCat[r.t.categoryId] = (byCat[r.t.categoryId] || 0) + r.v));
-    const E = toDate.total, P = full.total, forecast = A + (P - E);
-    const st = !cov.size ? "none" : P > 0 && A > P + 0.5 ? "over" : A > E * 1.03 + 1 ? "ahead" : "ok";
-    return { ...per, key, A, E, P, forecast, st, byCat, expByCat: toDate.byCat, exp, inc, covered: full.covered,
-      incFull: expectedRange(items, per.from, per.end, "income"), incToDate: expectedRange(items, per.from, today, "income") };
+    const preExp = exp.filter((r) => preE.has(r.t.date.slice(0, 7))), preInc = inc.filter((r) => preI.has(r.t.date.slice(0, 7)));
+    const expByCat = { ...toDate.byCat };
+    preExp.forEach((r) => (expByCat[r.t.categoryId] = (expByCat[r.t.categoryId] || 0) + r.v));
+    const E = toDate.total + sumV(preExp), P = full.total + sumV(preExp), forecast = A + (P - E);
+    const incA = sumV(inc), incE = incToDate.total + sumV(preInc), incP = incFull.total + sumV(preInc);
+    const st = !full.covered.length ? "none" : P > 0 && A > P + 0.5 ? "over" : A > E * 1.03 + 1 ? "ahead" : "ok";
+    return { ...per, key, A, E, P, forecast, st, byCat, expByCat, exp, inc, covered: [...cov].sort(), pre: [...preE].sort(),
+      incA, incE, incP, incForecast: incA + (incP - incE) };
   };
   const R = { week: calc("week"), month: calc("month"), year: calc("year") };
 
@@ -1515,13 +1529,17 @@ async function viewEvaluacion() {
     const [word, cls] = ST[r.st];
     const diff = r.A - r.E;
     const partial = r.key === "year" && r.covered.length && r.covered.length < 12;
+    const planned = r.covered.filter((m) => !r.pre.includes(m));
+    const range = (l) => (l.length === 1 ? capFirst(MONTHS_SHORT[+l[0].slice(5) - 1]) : `${capFirst(MONTHS_SHORT[+l[0].slice(5) - 1])}–${MONTHS_SHORT[+l[l.length - 1].slice(5) - 1]}`);
+    const mix = r.key === "year" && r.pre.length ? `${range(r.pre)} real + ${range(planned)} presupuesto` : "";
+    const sav = r.key !== "week" ? `<span class="ev-foot">Ahorro: <b class="${r.incA - r.A >= 0 ? "pos" : "neg"}">${fmtMoney(r.incA - r.A, S.baseCurrency, true).replace(" " + S.baseCurrency, "")}</b> a hoy · al cierre ${fmtMoney(r.incForecast - r.forecast, S.baseCurrency, true).replace(" " + S.baseCurrency, "")}${r.incForecast > 0 ? ` (${Math.round(((r.incForecast - r.forecast) / r.incForecast) * 100)}%)` : ""}</span>` : "";
     return `<button class="card evcard ${evp === r.key ? "sel" : ""}" data-evp="${r.key}">
       <span class="ev-head"><span><b>${r.title}</b><span class="mute"> · ${esc(r.label)}</span></span><span class="evst ${cls}"><i></i>${word}</span></span>
       ${r.st === "none" ? `<span class="mute small">No hay partidas de gasto en este periodo.</span>` : `
       <span class="ev-nums"><b>${money0(r.A)}</b><span class="mute"> gastado · previsto a hoy ${money0(r.E)}</span></span>
       ${budBar(r.A, r.P, "expense", r.P > 0 ? r.E / r.P : null)}
       <span class="ev-foot">${Math.abs(diff) < 1 ? "Justo en lo previsto" : diff < 0 ? `<span class="pos">${money0(-diff)} por debajo</span> de lo previsto` : `<span class="bad">${money0(diff)} por encima</span> de lo previsto`}
-        · al cierre: ${money0(r.forecast)} de ${money0(r.P)}${partial ? ` <span class="mute">(solo ${r.covered.length === 1 ? capFirst(shortYM(r.covered[0])) : `${r.covered.length} meses con presupuesto`})</span>` : ""}</span>`}
+        · al cierre: ${money0(r.forecast)} de ${money0(r.P)}${mix ? `<br><span class="mute">${mix}</span>` : partial ? ` <span class="mute">(solo ${r.covered.length === 1 ? capFirst(shortYM(r.covered[0])) : `${r.covered.length} meses con presupuesto`})</span>` : ""}</span>${sav}`}
     </button>`;
   };
 
@@ -1538,7 +1556,7 @@ async function viewEvaluacion() {
     let e = 0;
     const plan = days.map((d, i) => {
       if (!cov.has(d.slice(0, 7))) return null;
-      e += expectedRange(items, d, d, "expense").total;
+      e += r.pre.includes(d.slice(0, 7)) ? (d <= today ? perDayA[d] || 0 : 0) : expectedRange(items, d, d, "expense").total;
       return i >= startIdx ? e : null;
     });
     const monthStarts = days.map((d, i) => (d.slice(8) === "01" ? i : -1)).filter((i) => i >= 0);
@@ -1562,10 +1580,11 @@ async function viewEvaluacion() {
 
     // Unexpected: movements in categories with nothing planned in their month.
     const plannedIn = (t) => Object.keys(planOf(items, t.date.slice(0, 7), t.type)).includes(t.categoryId);
-    const unexpE = r.exp.filter((x) => !plannedIn(x.t)).sort((p, q) => q.v - p.v);
-    const unexpI = r.inc.filter((x) => !plannedIn(x.t)).sort((p, q) => q.v - p.v);
+    const inPre = (x) => r.pre.includes(x.t.date.slice(0, 7)) || (x.t.type === "income" && x.t.date.slice(0, 7) < firstPlan("income"));
+    const unexpE = r.exp.filter((x) => !inPre(x) && !plannedIn(x.t)).sort((p, q) => q.v - p.v);
+    const unexpI = r.inc.filter((x) => !inPre(x) && !plannedIn(x.t)).sort((p, q) => q.v - p.v);
     const sumV = (l) => l.reduce((a2, x) => a2 + x.v, 0);
-    const incA = sumV(r.inc), incE = r.incToDate.total, incP = r.incFull.total;
+    const { incA, incE, incP } = r;
     const list = (l) => `<div class="card list">${l.slice(0, 8).map((x) => txRow(x.t)).join("")}</div>${l.length > 8 ? `<p class="hint">y ${l.length - 8} más.</p>` : ""}`;
 
     detail = `<h3>${r.title}: gastado frente a lo previsto</h3>
