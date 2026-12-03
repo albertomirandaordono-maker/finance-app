@@ -63,58 +63,8 @@ window.MyWallet = (() => {
   const keyOf = (r) => `${r.category} › ${r.subcategory || r.category}`;
   const rulesFor = (key) => RULES[key.trim().toLowerCase()];
 
-  /* ---- minimal .xlsx reader: zip central directory + inflate + XML ---- */
-  async function unzip(buf) {
-    const v = new DataView(buf), u8 = new Uint8Array(buf), files = {};
-    let eocd = -1;
-    for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-    if (eocd < 0) throw new Error("No es un archivo Excel (.xlsx)");
-    let p = v.getUint32(eocd + 16, true);
-    const n = v.getUint16(eocd + 10, true), dec = new TextDecoder();
-    for (let k = 0; k < n; k++) {
-      if (v.getUint32(p, true) !== 0x02014b50) break;
-      const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
-      const nlen = v.getUint16(p + 28, true), xlen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true), off = v.getUint32(p + 42, true);
-      const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
-      files[name] = { method, csize, off };
-      p += 46 + nlen + xlen + clen;
-    }
-    const read = async (name) => {
-      const f = files[name]; if (!f) return null;
-      const start = f.off + 30 + v.getUint16(f.off + 26, true) + v.getUint16(f.off + 28, true);
-      const data = u8.subarray(start, start + f.csize);
-      if (f.method === 0) return dec.decode(data);
-      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-      return await new Response(stream).text();
-    };
-    return read;
-  }
-  const colOf = (ref) => ref.replace(/\d+/g, "");
-  async function readXlsx(buf) {
-    const read = await unzip(buf), xml = (s) => new DOMParser().parseFromString(s, "application/xml");
-    const sst = await read("xl/sharedStrings.xml");
-    const strings = sst ? [...xml(sst).getElementsByTagName("si")].map((si) => [...si.getElementsByTagName("t")].map((t) => t.textContent).join("")) : [];
-    const sheet = await read("xl/worksheets/sheet1.xml");
-    if (!sheet) throw new Error("El Excel no tiene hojas");
-    return [...xml(sheet).getElementsByTagName("row")].map((row) => {
-      const out = {};
-      for (const c of row.getElementsByTagName("c")) {
-        const t = c.getAttribute("t"), vEl = c.getElementsByTagName("v")[0];
-        const val = t === "inlineStr" ? c.textContent : vEl ? vEl.textContent : null;
-        if (val == null) continue;
-        out[colOf(c.getAttribute("r"))] = t === "s" ? strings[+val] : val;
-      }
-      return out;
-    });
-  }
-
-  // Excel serial day → "YYYY-MM-DD" (also accepts dates already written as text).
-  function toISO(v) {
-    if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
-    const n = Math.floor(parseFloat(v)); if (!(n > 0)) return null;
-    const d = new Date(Date.UTC(1899, 11, 30) + n * 864e5);
-    return d.toISOString().slice(0, 10);
-  }
+  const toISO = (v) => XLSXLite.toISO(v);
+  async function readXlsx(buf) { return (await (await XLSXLite.open(buf)).rows()).map(({ _r, ...r }) => r); }
 
   // Rows of the export as plain records. Throws if the file isn't a My Wallet+ export.
   async function extract(buf) {

@@ -444,3 +444,14 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .balrow .x{border:0;background:transparent;font-size:20px;color:var(--mute);cursor:pointer}
 .warnline{color:var(--warn)}
 .pkpis .kpi:last-child{grid-column:auto}
+
+/* importar histórico + IPC */
+.glrow{padding:8px 0;border-bottom:1px solid var(--line)}
+.glrow:last-child{border-bottom:0}
+.glrow-head{display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-bottom:6px}
+.glrow-head .small{text-align:right}
+.glnotes{margin:0 0 8px;padding-left:20px;font-size:14px;line-height:1.45}
+.glnotes li{margin:4px 0}
+.checkrow{display:grid;grid-template-columns:24px 1fr;gap:10px;align-items:start;margin:14px 0 4px}
+.checkrow input{width:20px;height:20px;margin-top:2px;accent-color:var(--acc)}
+.checkrow span{display:flex;flex-direction:column;gap:2px}

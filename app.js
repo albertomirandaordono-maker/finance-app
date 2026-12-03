@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a";
+const APP_VERSION = "2.0.0-paso2a.1";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -169,6 +169,7 @@ async function viewSettings() {
   const allTx = await DB.all("transactions");
   counts.ml = allTx.filter((t) => t.source === "moneylover").length;
   counts.mw = allTx.filter((t) => t.source === "mywallet").length;
+  counts.gl = (await DB.all("balances")).filter((b) => b.source === "gl").length;
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
   const others = Object.keys(CURRENCIES).filter((c) => !S.currencies.includes(c));
   const nExp = parents("expense").length, nInc = parents("income").length;
@@ -225,6 +226,9 @@ async function viewSettings() {
       ${counts.ml ? `<button class="btn danger full" id="mlundo">Deshacer importación de Money Lover (${counts.ml.toLocaleString("es-ES")})</button>` : ""}
       <button class="btn full" id="mwimport">Importar de My Wallet+</button>
       <input type="file" id="mwfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+      <button class="btn full" id="glimport">Importar histórico de patrimonio (Excel)</button>
+      <input type="file" id="glfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+      ${counts.gl ? `<button class="btn danger full" id="glundo">Deshacer histórico de patrimonio (${counts.gl.toLocaleString("es-ES")} saldos)</button>` : ""}
       ${counts.mw ? `<button class="btn danger full" id="mwundo">Deshacer importación de My Wallet+ (${counts.mw.toLocaleString("es-ES")})</button>` : ""}
       <p class="hint">La copia es un archivo .json con todos tus datos. La exportación a CSV llegará en el paso 7.</p>
       <button class="btn danger full" id="wipe">Borrar todos los datos</button>
@@ -265,6 +269,9 @@ function bindSettings() {
   $("#export").onclick = exportBackup;
   $("#mlimport").onclick = () => $("#mlfile").click();
   $("#mlfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMlImport(f); };
+  $("#glimport").onclick = () => $("#glfile").click();
+  $("#glfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openGlImport(f); };
+  $("#glundo") && ($("#glundo").onclick = undoGlImport);
   $("#mwimport").onclick = () => $("#mwfile").click();
   $("#mwfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMwImport(f); };
   $("#mwundo") && ($("#mwundo").onclick = async () => {
@@ -730,7 +737,7 @@ function fmtCompact(n) {
 function niceMax(v) {
   if (v <= 0) return 1;
   const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
-  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  return (f <= 1 ? 1 : f <= 1.5 ? 1.5 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
 }
 const money0 = (v) => fmtMoney(v, S.baseCurrency).replace(" " + S.baseCurrency, "");
 // Movements converted to the base currency: [{ t, v }]; also reports those without a rate yet.
@@ -1972,6 +1979,9 @@ async function openMlImport(file) {
 //   value = what the account is worth at the end of that month, in its own currency.
 //   flow  = (investment accounts) money put in minus money taken out during the month, in the account's currency.
 // A month without a value keeps the last known one. Converted to the base currency with the ECB rate of the month's last day.
+// account.index = { series: "ipc-es", month, value }: the value is not typed but follows the Spanish CPI from that
+//   reference (value × CPI(m) / CPI(month)); those balances are written with auto: true and recomputed when new CPI data arrives.
+// Imported history (import-gl.js) is marked source: "gl" so it can be undone.
 const KINDS = { cash: "Cash", invest: "Inversión", property: "Inmueble" };
 const KIND_CLS = { cash: "k-cash", invest: "k-inv", property: "k-prop" };
 const TAGS = ["", "Jubilación", "Leo", "Mateo"];
@@ -2021,12 +2031,19 @@ function patSeries(P, B) {
       const r1 = rate(a.currency, m); if (r1 == null) return;
       const vb = v1.value * r1;
       row.total += vb; row.kinds[a.kind] += vb; row.cur[a.currency] = (row.cur[a.currency] || 0) + vb; row.acc[a.id] = { local: v1.value, base: vb, exact: v1.exact };
-      if (!v1.exact) row.stale++;
+      if (!v1.exact && !a.index && v1.value !== 0) row.stale++;
       const v0 = prev ? valAt(P.byAcc[a.id], prev) : null;
-      if (!v0) { row.opening += vb; return; } // first value of this account: not a change, just its starting balance
+      if (!v0) {
+        // First value of this account. If what was put in that month is known (money moved from your other accounts
+        // or newly saved), it is new money; otherwise it is just its starting balance.
+        if (prev && v1.exact && v1.flow) { row.newMoney += v1.flow * r1; row.market += (v1.value - v1.flow) * r1; } else row.opening += vb;
+        return;
+      }
       const r0 = rate(a.currency, prev); if (r0 == null) return;
       const d = v1.value - v0.value;
-      const flow = a.kind === "cash" ? d : a.kind === "invest" ? v1.flow : 0;
+      // Cash: every change is money in or out. Investments and property: only what was put in or taken out
+      // (a debt being paid off, a pending payment being collected); the rest is market.
+      const flow = a.kind === "cash" ? d : v1.flow || 0;
       row.newMoney += flow * r1; row.market += (d - flow) * r1; row.fx += v0.value * (r1 - r0);
     });
     return row;
@@ -2035,6 +2052,7 @@ function patSeries(P, B) {
 }
 
 async function viewPatrimonio() {
+  await ensureIndexed();
   const B = S.baseCurrency, P = await loadPatrimonio();
   if (!P.accounts.length) {
     return `<section class="view wrap"><h2>Patrimonio</h2>
@@ -2042,12 +2060,16 @@ async function viewPatrimonio() {
       <div class="card"><p><b>Empieza creando tus cuentas.</b></p>
         <p class="mute">Te propongo las que me contaste (DBS, Trust, Renta4, St James's Place, IBKR, Endowus, Moomoo, la vivienda…). Puedes quitar o cambiar las que quieras.</p>
         <button class="btn primary full" id="patseed">Crear mis cuentas</button>
+        <button class="btn full" id="patgl">Importar mi Excel de patrimonio</button>
+        <input type="file" id="patglfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
         <button class="btn full" id="pataddacc">Añadir una cuenta a mano</button></div></section>`;
   }
   const { rows, missing } = patSeries(P, B);
   const cur = todayISO().slice(0, 7);
   const latest = rows.length ? rows[rows.length - 1] : null;
-  if (!pat.month || !rows.some((r) => r.m === pat.month)) pat.month = latest ? latest.m : cur;
+  // By default, the newest month with values typed (or imported) for it, not a month still to fill in.
+  const lastTyped = P.balances.filter((b) => !b.auto).reduce((m, b) => (b.month > m ? b.month : m), "");
+  if (!pat.month || !rows.some((r) => r.m === pat.month)) pat.month = rows.some((r) => r.m === lastTyped) ? lastTyped : latest ? latest.m : cur;
   const sel = rows.find((r) => r.m === pat.month), selIdx = rows.indexOf(sel);
   const prevRow = selIdx > 0 ? rows[selIdx - 1] : null;
   const decRow = rows.find((r) => r.m === `${+pat.month.slice(0, 4) - 1}-12`);
@@ -2078,7 +2100,7 @@ async function viewPatrimonio() {
       ["fx", "Divisa", sel.fx, `cómo cambió el valor en ${B} por los tipos de cambio`]];
     if (Math.abs(sel.opening) > 0.5) parts.push(["prev", "Cuentas nuevas", sel.opening, "saldo inicial de cuentas que aparecen este mes"]);
     const anaSav = await monthSavings(sel.m);
-    const last12 = rows.slice(Math.max(1, rows.length - 12));
+    const last12 = rows.slice(Math.max(1, selIdx - 11), selIdx + 1); // the 12 months up to the one shown
     const decomp = last12.length ? columnChart("patdec", {
       labels: last12.map((r) => monthShort(r.m)),
       series: [{ key: "savings", name: "Dinero nuevo", values: last12.map((r) => r.newMoney) }, { key: "mkt", name: "Mercado", values: last12.map((r) => r.market) }, { key: "fx", name: "Divisa", values: last12.map((r) => r.fx) }],
@@ -2109,7 +2131,7 @@ async function viewPatrimonio() {
   const monthsNav = rows.length > 1 ? `<div class="monthnav pnav"><button class="iconbtn" id="pprev" aria-label="Mes anterior" ${selIdx <= 0 ? "disabled" : ""}>${I.back}</button><b>${capFirst(monthLong(pat.month))}</b><button class="iconbtn" id="pnext" aria-label="Mes siguiente" ${selIdx >= rows.length - 1 ? "disabled" : ""}>${I.chev}</button></div>` : "";
   const accRows = (kind) => P.accounts.filter((a) => a.kind === kind && !a.archived).map((a) => {
     const v = sel?.acc[a.id], lastB = (P.byAcc[a.id] || []).slice(-1)[0];
-    return `<button class="paccrow" data-acc="${esc(a.id)}"><span class="pacc-name"><b>${esc(a.name)}</b><span class="mute small">${esc([a.institution, a.tag].filter(Boolean).join(" · ") || KINDS[a.kind])}${lastB ? ` · act. ${monthShort(lastB.month)} ${lastB.month.slice(2, 4)}` : " · sin saldo"}</span></span>
+    return `<button class="paccrow" data-acc="${esc(a.id)}"><span class="pacc-name"><b>${esc(a.name)}</b><span class="mute small">${esc([a.institution, a.tag].filter(Boolean).join(" · ") || KINDS[a.kind])}${a.index ? " · sigue el IPC" : lastB ? ` · act. ${monthShort(lastB.month)} ${lastB.month.slice(2, 4)}` : " · sin saldo"}</span></span>
       <span class="pacc-val">${v ? `<b>${fmtMoney(v.local, a.currency)}</b>${a.currency !== B ? `<span class="mute small">${fmtMoney(v.base, B)}</span>` : ""}` : `<span class="mute">—</span>`}</span></button>`;
   }).join("");
   return `<section class="view wrap"><h2>Patrimonio</h2>
@@ -2134,6 +2156,8 @@ async function monthSavings(ym) {
 
 function bindPatrimonio() {
   $("#patseed") && ($("#patseed").onclick = seedAccounts);
+  $("#patgl") && ($("#patgl").onclick = () => $("#patglfile").click());
+  $("#patglfile") && ($("#patglfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openGlImport(f); });
   $$("#pataddacc").forEach((b) => (b.onclick = () => openAccountForm(null)));
   $("#patupd") && ($("#patupd").onclick = () => openBalances(pat.month || todayISO().slice(0, 7)));
   $("#pprev") && ($("#pprev").onclick = () => { pat.month = shiftMonth(pat.month, -1); render(); });
@@ -2173,20 +2197,34 @@ async function openAccountForm(id) {
     <label class="lbl">Tipo</label>
     <div class="seg three" role="radiogroup">${Object.entries(KINDS).map(([k, l]) => `<button type="button" data-kind="${k}" aria-selected="${a.kind === k}">${l}</button>`).join("")}</div>
     <label class="lbl">Moneda</label><select class="field" name="currency">${Object.entries(CURRENCIES).map(([c, n]) => `<option value="${c}" ${c === a.currency ? "selected" : ""}>${c} · ${esc(n)}</option>`).join("")}</select>
+    <div id="idxbox" ${a.kind === "property" ? "" : "hidden"}>
+      <label class="checkrow"><input type="checkbox" name="idx" ${a.index ? "checked" : ""}><span>Revalorizar con el IPC de España<span class="mute small">El valor sube (o baja) cada mes lo que marque el IPC del INE, a partir de un valor de referencia.</span></span></label>
+      <div class="row2" id="idxf" ${a.index ? "" : "hidden"}><div><label class="lbl">Valor de referencia</label><input class="field" name="idxv" inputmode="decimal" value="${a.index ? String(a.index.value).replace(".", ",") : ""}" autocomplete="off"></div>
+        <div><label class="lbl">En el mes</label><input class="field" type="month" name="idxm" value="${a.index ? a.index.month : todayISO().slice(0, 7)}"></div></div>
+    </div>
     <label class="lbl">Apartado (opcional)</label><select class="field" name="tag">${[...new Set([...TAGS, a.tag || ""])].map((t) => `<option value="${esc(t)}" ${t === (a.tag || "") ? "selected" : ""}>${t ? esc(t) : "Ninguno"}</option>`).join("")}</select>
     ${id ? `<button type="button" class="btn full" data-act="archive">${a.archived ? "Desarchivar" : "Archivar (ya no la uso)"}</button><button type="button" class="btn danger full" data-act="delete">Borrar cuenta y sus saldos</button>` : ""}
   </form>`;
   let kind = a.kind;
-  $$("[data-kind]", d).forEach((b) => (b.onclick = () => { kind = b.dataset.kind; $$("[data-kind]", d).forEach((x) => x.setAttribute("aria-selected", x === b)); }));
+  $$("[data-kind]", d).forEach((b) => (b.onclick = () => { kind = b.dataset.kind; $$("[data-kind]", d).forEach((x) => x.setAttribute("aria-selected", x === b)); $("#idxbox", d).hidden = kind !== "property"; }));
+  $("[name=idx]", d).onchange = (e) => ($("#idxf", d).hidden = !e.target.checked);
   $("[data-act=cancel]", d).onclick = () => d.close();
   $("#accf", d).onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target), name = String(f.get("name")).trim(); if (!name) return;
     const all = await DB.all("accounts");
+    const idxv = parseAmount(String(f.get("idxv") || "")), idxm = String(f.get("idxm") || "");
+    const index = kind === "property" && f.get("idx") && idxv > 0 && /^\d{4}-\d{2}$/.test(idxm) ? { series: "ipc-es", month: idxm, value: idxv } : null;
+    if (kind === "property" && f.get("idx") && !index) { toast("Pon el valor de referencia y el mes"); return; }
     const rec = { ...a, id: id || "acc:" + uid(), name, institution: String(f.get("institution")).trim(), currency: f.get("currency"), kind, tag: f.get("tag"),
-      order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now() };
+      order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now(), index };
     await DB.put("accounts", rec);
     if (!S.currencies.includes(rec.currency)) { S.currencies.push(rec.currency); await saveSettings(); }
+    if (a.index && !index) {
+      // No longer follows the CPI: keep the computed months as normal values.
+      const auto = (await DB.all("balances")).filter((b) => b.accountId === rec.id && b.auto);
+      await DB.putMany("balances", auto.map(({ auto: _, ...b }) => b));
+    }
     d.close(); render(); if (await syncFx()) render();
   };
   if (id) {
@@ -2221,7 +2259,7 @@ async function openAccountSheet(id) {
 // Month-end values for every account, for one month. Empty fields are left as they were.
 async function openBalances(month) {
   const P = await loadPatrimonio();
-  const accs = P.accounts.filter((a) => !a.archived);
+  const accs = P.accounts.filter((a) => !a.archived && !a.index), idxAccs = P.accounts.filter((a) => !a.archived && a.index);
   const d = $("#form");
   const fmtIn = (n) => (n == null ? "" : String(Math.round(n * 100) / 100).replace(".", ","));
   const prev = shiftMonth(month, -1);
@@ -2238,6 +2276,7 @@ async function openBalances(month) {
     <div class="monthnav pnav"><button type="button" class="iconbtn" data-m="-1" aria-label="Mes anterior">${I.back}</button><b>${capFirst(monthLong(month))}</b><button type="button" class="iconbtn" data-m="1" aria-label="Mes siguiente" ${month >= todayISO().slice(0, 7) ? "disabled" : ""}>${I.chev}</button></div>
     <p class="hint">Escribe cuánto vale cada cuenta a final de mes (o hoy, si es el mes en curso), en su moneda. Lo que dejes vacío se queda como estaba. En las inversiones, apunta también lo que metiste o sacaste ese mes: así se separa tu ahorro de lo que hizo el mercado.</p>
     ${Object.keys(KINDS).map((k) => { const l = accs.filter((a) => a.kind === k); return l.length ? `<p class="lbl">${KINDS[k]}</p>${l.map(row).join("")}` : ""; }).join("")}
+    ${idxAccs.length ? `<p class="hint">${idxAccs.map((a) => `<b>${esc(a.name)}</b>`).join(", ")} ${idxAccs.length > 1 ? "se calculan" : "se calcula"} solo con el IPC.</p>` : ""}
     <button class="btn primary full">Guardar ${monthLong(month).split(" ")[0]}</button>
   </form>`;
   const collect = () => {
@@ -2272,6 +2311,134 @@ async function openBalances(month) {
   };
   if (!d.open) d.showModal();
   d.scrollTop = 0;
+}
+
+/* ---------- IPC de España (INE) ---------- */
+// ipc-es.json is published with the app and refreshed every month by a GitHub job (the INE API can't be
+// called from the browser). Kept in meta "ipc-es" so it works offline.
+let IPC = null;
+async function loadIpc() {
+  if (IPC) return IPC;
+  let m = await DB.get("meta", "ipc-es");
+  try {
+    const r = await fetch("ipc-es.json", { cache: "no-cache" });
+    if (r.ok) { const j = await r.json(); if (j.data) { m = { key: "ipc-es", ...j }; await DB.put("meta", m); } }
+  } catch { /* offline: use the stored copy */ }
+  IPC = m && m.data ? m : null;
+  return IPC;
+}
+const ipcLast = (ipc) => Object.keys(ipc.data).sort().pop();
+
+// Writes the month-end values of CPI-indexed accounts, from their reference month to the latest CPI.
+// A value typed by hand for a month (not auto) is left alone. Returns true if something changed.
+async function ensureIndexed() {
+  const accs = (await DB.all("accounts")).filter((a) => a.index && a.index.series === "ipc-es");
+  if (!accs.length) return false;
+  const ipc = await loadIpc(); if (!ipc) return false;
+  const lastI = ipcLast(ipc), cur = todayISO().slice(0, 7), end = lastI < cur ? lastI : cur;
+  const all = await DB.all("balances"), put = [], del = [];
+  for (const a of accs) {
+    const { month: m0, value: v0 } = a.index, i0 = ipc.data[m0];
+    const mine = new Map(all.filter((b) => b.accountId === a.id).map((b) => [b.month, b]));
+    const want = new Map();
+    want.set(m0, v0);
+    if (i0) for (let m = shiftMonth(m0, 1); m <= end; m = shiftMonth(m, 1)) if (ipc.data[m]) want.set(m, Math.round((v0 * ipc.data[m] / i0) * 100) / 100);
+    want.forEach((v, m) => { const b = mine.get(m); if (b && !b.auto) return; if (!b || b.value !== v) put.push({ id: `${a.id}|${m}`, accountId: a.id, month: m, value: v, flow: 0, auto: true, source: b?.source, updatedAt: Date.now() }); });
+    mine.forEach((b, m) => { if (b.auto && !want.has(m)) del.push(b.id); });
+  }
+  if (put.length) await DB.putMany("balances", put);
+  if (del.length) await DB.delMany("balances", del);
+  return put.length + del.length > 0;
+}
+
+/* ---------- importar histórico de patrimonio (Excel, hoja GL - AMO) ---------- */
+async function openGlImport(file) {
+  let data;
+  try { data = await GLImport.read(await file.arrayBuffer()); }
+  catch (e) { toast(e.message || "No se pudo leer el Excel"); return; }
+  const existing = await DB.all("accounts"), bal = await DB.all("balances");
+  const mine = new Set(bal.filter((b) => b.source !== "gl" && !b.auto).map((b) => b.id));
+  const lc = (s) => s.trim().toLowerCase();
+  const used = new Set();
+  // Proposed target for each sheet column: an existing account with the same name (and currency), or a new one.
+  const target = data.accounts.map((x) => {
+    const names = [x.name, ...x.also].map(lc);
+    const m = existing.find((a) => !used.has(a.id) && a.currency === x.currency && names.includes(lc(a.name)));
+    if (m) { used.add(m.id); return m.id; }
+    return "new";
+  });
+  const ipc = await loadIpc();
+  const fmtM = (m) => `${monthShort(m)} ${m.slice(0, 4)}`;
+  const home = data.accounts.find((x) => x.role === "home"), rec = data.accounts.find((x) => x.role === "receivable");
+  const row = (x, i) => {
+    const lastB = x.balances[x.balances.length - 1];
+    const v = x.index ? `IPC desde ${fmtMoney(x.index.value, x.currency)}` : lastB ? fmtMoney(lastB.value, x.currency) : "";
+    const opts = existing.filter((a) => a.currency === x.currency).map((a) => `<option value="${esc(a.id)}" ${target[i] === a.id ? "selected" : ""}>→ ${esc(a.name)}</option>`).join("");
+    return `<div class="glrow"><div class="glrow-head"><b>${esc(x.name)}</b><span class="mute small">${x.currency} · ${x.index ? v : `${x.balances.length} meses · ${x.archived ? "cerrada" : v}`}</span></div>
+      <select class="field small" data-gl="${i}"><option value="new" ${target[i] === "new" ? "selected" : ""}>Crear cuenta nueva</option>${opts}<option value="skip">No importar</option></select></div>`;
+  };
+  const d = $("#form");
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Histórico de patrimonio</b><span style="width:70px"></span></div>
+    <div class="card">
+      <p class="stat"><span>Meses</span><b>${data.months} · ${fmtM(data.from)} – ${fmtM(data.to)}</b></p>
+      <p class="stat"><span>Cuentas</span><b>${data.accounts.length}</b></p>
+      ${data.sheetTotal ? `<p class="stat"><span>Total en tu Excel (${fmtM(data.sheetTotal.month)})</span><b>${fmtMoney(data.sheetTotal.eur, "EUR")}</b></p>` : ""}
+    </div>
+    <p class="hint">Se guarda el valor de cada cuenta a fin de mes en su moneda, y lo que aportaste o sacaste de cada inversión. Los cambios de moneda se calculan con los tipos del BCE de cada fin de mes, no con los del Excel.</p>
+    <ul class="glnotes">
+      ${data.accounts.some((x) => x.fromEUR) ? `<li>St James's Place pasa a <b>SGD</b> (en el Excel está en EUR con tu tipo de cada mes).</li>` : ""}
+      ${home ? `<li><b>${esc(home.name)}</b> se revaloriza con el <b>IPC de España</b> desde ${fmtMoney(home.index.value, "EUR")} en ${fmtM(home.index.month)}${ipc ? ` (IPC hasta ${fmtM(ipcLast(ipc))})` : ""}. Tu Excel la tenía en ${fmtMoney(home.sheetLast.value, "EUR")} en ${fmtM(home.sheetLast.month)}.</li>` : ""}
+      ${rec ? `<li><b>${esc(rec.name)}</b>: la compra y cada pago del comprador cuentan como dinero que se mueve entre tus cuentas, no como ganancia o pérdida.</li>` : ""}
+      <li>Las cuentas que ya cerraste quedan archivadas: cuentan en los meses en que tenían saldo.</li>
+    </ul>
+    ${Object.keys(KINDS).map((k) => { const l = data.accounts.map((x, i) => [x, i]).filter(([x]) => x.kind === k); return l.length ? `<p class="lbl">${KINDS[k]}</p><div class="card list">${l.map(([x, i]) => row(x, i)).join("")}</div>` : ""; }).join("")}
+    <p class="hint">Si una cuenta ya tiene un saldo que escribiste tú para un mes, se respeta el tuyo.</p>
+    <button type="button" class="btn primary full" data-act="go">Importar</button></div>`;
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("[data-act=go]", d).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Importando…";
+    const choice = $$("[data-gl]", d).map((s) => s.value);
+    const now = Date.now(), accs = [], bals = [];
+    let order = existing.length, skipped = 0;
+    data.accounts.forEach((x, i) => {
+      if (choice[i] === "skip") return;
+      let acc = choice[i] === "new" ? null : existing.find((a) => a.id === choice[i]);
+      if (!acc) acc = { id: "acc:" + uid(), name: x.name, institution: x.institution, currency: x.currency, kind: x.kind, tag: x.tag, order: order++, archived: x.archived, createdAt: now, source: "gl" };
+      else acc = { ...acc, kind: x.kind, archived: x.archived || acc.archived, tag: acc.tag || x.tag };
+      if (x.index) acc.index = { ...x.index, source: "gl" };
+      accs.push(acc);
+      x.balances.forEach((b) => {
+        const id = `${acc.id}|${b.month}`;
+        if (mine.has(id)) { skipped++; return; }
+        bals.push({ id, accountId: acc.id, ...b, source: "gl", updatedAt: now });
+      });
+    });
+    await DB.putMany("accounts", accs);
+    await DB.putMany("balances", bals);
+    const add = [...new Set(accs.map((a) => a.currency))].filter((c) => !S.currencies.includes(c));
+    if (add.length) { S.currencies.push(...add); await saveSettings(); }
+    await ensureIndexed();
+    d.close();
+    toast(`${bals.length.toLocaleString("es-ES")} saldos de ${accs.length} cuentas importados${skipped ? ` (${skipped} ya los tenías)` : ""}`);
+    pat.month = null; location.hash = "#patrimonio"; render();
+    if (await syncFx()) render();
+  };
+  d.showModal(); d.scrollTop = 0;
+}
+
+async function undoGlImport() {
+  const bal = await DB.all("balances"), gl = bal.filter((b) => b.source === "gl");
+  const accs = (await DB.all("accounts")).filter((a) => a.source === "gl");
+  if (!(await confirmBox(`Se borrarán los ${gl.length.toLocaleString("es-ES")} saldos importados del Excel y las ${accs.length} cuentas que creó. Lo que escribiste tú no se toca.`, "Borrar importados", true))) return;
+  const gone = new Set(accs.filter((a) => !bal.some((b) => b.accountId === a.id && b.source !== "gl" && !b.auto)).map((a) => a.id));
+  await DB.delMany("balances", [...gl.map((b) => b.id), ...bal.filter((b) => gone.has(b.accountId) && b.auto).map((b) => b.id)]);
+  await DB.delMany("accounts", [...gone]);
+  // Accounts that stay but were set to follow the CPI by the import: back to normal, without the computed values.
+  const idx = (await DB.all("accounts")).filter((a) => a.index && a.index.source === "gl");
+  await DB.putMany("accounts", idx.map(({ index: _, ...a }) => a));
+  await DB.delMany("balances", bal.filter((b) => b.auto && idx.some((a) => a.id === b.accountId)).map((b) => b.id));
+  toast("Importación deshecha"); render();
 }
 
 /* ---------- selector de mes (Entrada) ---------- */

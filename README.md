@@ -37,5 +37,6 @@ Los importes se guardan siempre en su moneda original. La conversión a la moned
 **v2.0:** patrimonio neto, inversiones y benchmark contra índices.
 
 - [x] **Paso 2a**: Patrimonio: cuentas (cash, inversión, inmueble), valor a fin de mes en su moneda, evolución, reparto y de dónde viene cada cambio (dinero nuevo, mercado, divisa)
+- [x] **Paso 2a.1**: importar el histórico mensual de patrimonio desde Excel; vivienda revalorizada con el IPC de España (INE, `ipc-es.json`, actualizado cada mes por `.github/workflows/ipc-es.yml`)
 - [ ] **Paso 2b**: posiciones y operaciones por cuenta, importadores (IBKR, Endowus, Moomoo, Renta4) y precios
 - [ ] **Paso 2c**: benchmarks (S&P 500, Nasdaq 100, IBEX 35, DAX, Euro Stoxx 50, MSCI World, STI, oro) y comparativas
