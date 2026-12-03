@@ -9,13 +9,15 @@
 //                   name, amount, currency, repeat, months, start, end, skip, fixed } (see app.js)
 //   fx            { id: "YYYY-MM-DD|CUR", date, currency, perEUR }   (used from step 3)
 //   meta          { key, ... }   settings and app bookkeeping
+//   accounts      { id, name, institution, currency, kind: "cash"|"invest"|"property", tag, order, archived, createdAt }
+//   balances      { id: "<accountId>|YYYY-MM", accountId, month, value, flow, updatedAt }   month-end value of an account
 //
 // Amounts are never stored converted to the base currency: conversion happens when
 // showing data, using the rate of each transaction's own date. That is what makes the
 // base currency switchable (SGD today, EUR later) without rewriting history.
 window.DB = (() => {
   const NAME = "finance";
-  const VERSION = 1;
+  const VERSION = 2;
   let dbp = null;
 
   const wrap = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
@@ -39,7 +41,13 @@ window.DB = (() => {
           db.createObjectStore("fx", { keyPath: "id" });
           db.createObjectStore("meta", { keyPath: "key" });
         }
-        // Future schema changes go here as: if (e.oldVersion < 2) { ... }
+        if (e.oldVersion < 2) {
+          // Patrimonio: accounts and their month-end values.
+          db.createObjectStore("accounts", { keyPath: "id" });
+          const bl = db.createObjectStore("balances", { keyPath: "id" });
+          bl.createIndex("accountId", "accountId");
+        }
+        // Future schema changes go here as: if (e.oldVersion < 3) { ... }
       };
       r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); location.reload(); }; res(db); };
       r.onerror = () => rej(r.error);
@@ -50,7 +58,7 @@ window.DB = (() => {
 
   async function os(name, mode = "readonly") { const db = await open(); return db.transaction(name, mode).objectStore(name); }
 
-  const STORES = ["transactions", "categories", "budgets", "fx", "meta"];
+  const STORES = ["transactions", "categories", "budgets", "fx", "meta", "accounts", "balances"];
 
   return {
     STORES,

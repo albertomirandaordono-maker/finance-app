@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.10";
+const APP_VERSION = "2.0.0-paso2a";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -112,7 +112,9 @@ async function syncFx({ extraDate, force = false } = {}) {
     const all = await DB.all("transactions");
     const curs = new Set([S.baseCurrency, ...S.currencies]);
     all.forEach((t) => { curs.add(t.currency); if (t.manualRate) curs.add(t.manualRate.quote); });
-    const from = all.reduce((m, t) => (t.date < m ? t.date : m), extraDate && extraDate < FX.today() ? extraDate : FX.today());
+    (await DB.all("accounts")).forEach((a) => curs.add(a.currency));
+    let from = all.reduce((m, t) => (t.date < m ? t.date : m), extraDate && extraDate < FX.today() ? extraDate : FX.today());
+    (await DB.all("balances")).forEach((b) => { if (`${b.month}-01` < from) from = `${b.month}-01`; });
     const changed = await FX.sync(from, [...curs], force);
     if (changed) dispatchEvent(new Event("fx-updated"));
     return changed;
@@ -130,6 +132,7 @@ const I = {
   analisis: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16"/><path d="M7 16v-4M12 16V7M17 16v-6"/></svg>',
   presupuesto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
   evaluacion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-5 4 4 7-8"/><path d="M15 8h5v5"/></svg>',
+  patrimonio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l9-6 9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8"/><path d="M3 20h18"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
@@ -138,7 +141,7 @@ const I = {
 
 /* ---------- views ---------- */
 const TABS = [
-  ["entrada", "Entrada"], ["analisis", "Análisis"], ["presupuesto", "Presupuesto"], ["evaluacion", "Evaluación"],
+  ["entrada", "Entrada"], ["analisis", "Análisis"], ["presupuesto", "Presupuesto"], ["evaluacion", "Evaluación"], ["patrimonio", "Patrimonio"],
 ];
 const monthLabel = (d = new Date()) => d.toLocaleDateString("es-ES", { month: "long", year: "numeric" });
 
@@ -155,6 +158,7 @@ const VIEWS = {
   analisis: viewAnalisis,
   presupuesto: () => viewPresupuesto(),
   evaluacion: () => viewEvaluacion(),
+  patrimonio: () => viewPatrimonio(),
   ajustes: viewSettings,
   categorias: viewCategories,
 };
@@ -771,7 +775,7 @@ function columnChart(id, { labels, series, tips, every = 1, line = null }) {
   const pw = W - L - R, ph = H - T - Bm, n = labels.length;
   const lv = line ? line.values : [];
   const max = niceMax(Math.max(0, ...series.flatMap((s) => s.values), ...lv));
-  const lowest = Math.min(0, ...lv), lo = lowest < 0 ? -niceMax(-lowest) : 0;
+  const lowest = Math.min(0, ...lv, ...series.flatMap((s) => s.values)), lo = lowest < 0 ? -niceMax(-lowest) : 0;
   const y = (v) => T + ph - ((v - lo) / (max - lo)) * ph, base = y(0);
   const band = pw / n, k = series.length, gap = 2;
   const bw = Math.max(1.5, Math.min(24, (band * 0.72 - gap * (k - 1)) / k));
@@ -780,10 +784,13 @@ function columnChart(id, { labels, series, tips, every = 1, line = null }) {
   for (let i = 0; i < n; i++) {
     const x0 = L + band * i + (band - groupW) / 2;
     series.forEach((s, j) => {
-      const v = s.values[i]; if (!(v > 0)) return;
-      const x = x0 + j * (bw + gap), top = y(v), h = base - top, r = Math.min(4, bw / 2, h);
-      // Rounded data end, square at the baseline.
-      svg += `<path class="s-${s.key}" d="M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z"/>`;
+      const v = s.values[i]; if (!v) return;
+      const x = x0 + j * (bw + gap);
+      // Rounded data end, square at the baseline (below it for negative values).
+      if (v > 0) { const top = y(v), r = Math.min(4, bw / 2, base - top);
+        svg += `<path class="s-${s.key}" d="M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z"/>`; }
+      else { const bot = y(v), r = Math.min(4, bw / 2, bot - base);
+        svg += `<path class="s-${s.key}" d="M${x},${base}V${bot - r}Q${x},${bot} ${x + r},${bot}H${x + bw - r}Q${x + bw},${bot} ${x + bw},${bot - r}V${base}Z"/>`; }
     });
     // The last label is forced only when it is far enough from the previous one not to overlap.
     if (i % every === 0 || (i === n - 1 && (n - 1) % every >= Math.max(1, every * 0.75))) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
@@ -1959,6 +1966,314 @@ async function openMlImport(file) {
   d.showModal(); d.scrollTop = 0;
 }
 
+/* ---------- patrimonio (paso 2a) ---------- */
+// Accounts ("accounts" store): { id, name, institution, currency, kind: "cash"|"invest"|"property", tag, order, archived, createdAt }
+// Month-end values ("balances" store): { id: "<accountId>|YYYY-MM", accountId, month, value, flow, updatedAt }
+//   value = what the account is worth at the end of that month, in its own currency.
+//   flow  = (investment accounts) money put in minus money taken out during the month, in the account's currency.
+// A month without a value keeps the last known one. Converted to the base currency with the ECB rate of the month's last day.
+const KINDS = { cash: "Cash", invest: "Inversión", property: "Inmueble" };
+const KIND_CLS = { cash: "k-cash", invest: "k-inv", property: "k-prop" };
+const TAGS = ["", "Jubilación", "Leo", "Mateo"];
+const SUGGESTED_ACCOUNTS = [
+  ["DBS", "DBS", "SGD", "cash"], ["Trust Bank", "Trust Bank", "SGD", "cash"], ["Efectivo SGD", "", "SGD", "cash"],
+  ["Renta4 cash", "Renta4", "EUR", "cash"], ["Efectivo EUR", "", "EUR", "cash"],
+  ["Renta4 fondos", "Renta4", "EUR", "invest"], ["Portfolio Adventurous", "St James's Place", "SGD", "invest"],
+  ["IBKR", "Interactive Brokers", "USD", "invest"],
+  ["Endowus SRS", "Endowus", "SGD", "invest", "Jubilación"], ["Endowus jubilación", "Endowus", "SGD", "invest", "Jubilación"],
+  ["Endowus renta fija", "Endowus", "SGD", "invest"], ["Endowus Leo", "Endowus", "SGD", "invest", "Leo"], ["Endowus Mateo", "Endowus", "SGD", "invest", "Mateo"],
+  ["Moomoo", "Moomoo", "SGD", "invest"], ["Vivienda Almería", "", "EUR", "property"],
+];
+let pat = { month: null };
+
+const monthEnd = (ym) => { const today = todayISO(); const e = `${ym}-${pad(daysIn(ym))}`; return e > today ? today : e; };
+
+async function loadPatrimonio() {
+  const accounts = (await DB.all("accounts")).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, "es"));
+  const balances = await DB.all("balances");
+  const byAcc = {};
+  balances.forEach((b) => (byAcc[b.accountId] ||= []).push(b));
+  Object.values(byAcc).forEach((l) => l.sort((a, b) => a.month.localeCompare(b.month)));
+  return { accounts, balances, byAcc };
+}
+
+// Value of an account at the end of month m (last known value on or before m), plus whether it was typed for m.
+function valAt(list, m) {
+  let found = null;
+  for (const b of list || []) { if (b.month <= m) found = b; else break; }
+  return found ? { value: found.value, exact: found.month === m, flow: found.month === m ? found.flow || 0 : 0 } : null;
+}
+
+// Net worth month by month and where each month's change came from.
+function patSeries(P, B) {
+  const months0 = P.balances.map((b) => b.month).sort();
+  if (!months0.length) return { months: [], rows: [] };
+  const cur = todayISO().slice(0, 7), last = months0[months0.length - 1] > cur ? months0[months0.length - 1] : cur;
+  const months = []; for (let m = months0[0]; m <= last; m = shiftMonth(m, 1)) months.push(m);
+  const active = P.accounts.filter((a) => !a.archived || (P.byAcc[a.id] || []).length);
+  const missing = new Set();
+  const rate = (c, m) => { const r = FX.rate(c, B, monthEnd(m)); if (!r) missing.add(c); return r ? r.rate : null; };
+  const rows = months.map((m, i) => {
+    const prev = i ? months[i - 1] : null;
+    const row = { m, total: 0, kinds: { cash: 0, invest: 0, property: 0 }, cur: {}, acc: {}, newMoney: 0, market: 0, fx: 0, opening: 0, stale: 0 };
+    active.forEach((a) => {
+      const v1 = valAt(P.byAcc[a.id], m); if (!v1) return;
+      const r1 = rate(a.currency, m); if (r1 == null) return;
+      const vb = v1.value * r1;
+      row.total += vb; row.kinds[a.kind] += vb; row.cur[a.currency] = (row.cur[a.currency] || 0) + vb; row.acc[a.id] = { local: v1.value, base: vb, exact: v1.exact };
+      if (!v1.exact) row.stale++;
+      const v0 = prev ? valAt(P.byAcc[a.id], prev) : null;
+      if (!v0) { row.opening += vb; return; } // first value of this account: not a change, just its starting balance
+      const r0 = rate(a.currency, prev); if (r0 == null) return;
+      const d = v1.value - v0.value;
+      const flow = a.kind === "cash" ? d : a.kind === "invest" ? v1.flow : 0;
+      row.newMoney += flow * r1; row.market += (d - flow) * r1; row.fx += v0.value * (r1 - r0);
+    });
+    return row;
+  });
+  return { months, rows, missing: [...missing] };
+}
+
+async function viewPatrimonio() {
+  const B = S.baseCurrency, P = await loadPatrimonio();
+  if (!P.accounts.length) {
+    return `<section class="view wrap"><h2>Patrimonio</h2>
+      <p class="sub">Lo que tienes de verdad: cash, inversiones y vivienda, mes a mes.</p>
+      <div class="card"><p><b>Empieza creando tus cuentas.</b></p>
+        <p class="mute">Te propongo las que me contaste (DBS, Trust, Renta4, St James's Place, IBKR, Endowus, Moomoo, la vivienda…). Puedes quitar o cambiar las que quieras.</p>
+        <button class="btn primary full" id="patseed">Crear mis cuentas</button>
+        <button class="btn full" id="pataddacc">Añadir una cuenta a mano</button></div></section>`;
+  }
+  const { rows, missing } = patSeries(P, B);
+  const cur = todayISO().slice(0, 7);
+  const latest = rows.length ? rows[rows.length - 1] : null;
+  if (!pat.month || !rows.some((r) => r.m === pat.month)) pat.month = latest ? latest.m : cur;
+  const sel = rows.find((r) => r.m === pat.month), selIdx = rows.indexOf(sel);
+  const prevRow = selIdx > 0 ? rows[selIdx - 1] : null;
+  const decRow = rows.find((r) => r.m === `${+pat.month.slice(0, 4) - 1}-12`);
+  const pct = (a, b) => (b ? ` (${((a - b) / Math.abs(b) * 100).toLocaleString("es-ES", { maximumFractionDigits: 1, signDisplay: "always" })}%)` : "");
+
+  let body = "";
+  if (!rows.length) {
+    body = `<div class="card"><p><b>Aún no hay saldos.</b></p><p class="mute">Toca «Actualizar saldos» y escribe cuánto vale cada cuenta a final de mes. Puedes ir hacia atrás mes a mes para meter el histórico.</p></div>`;
+  } else {
+    const kpis = [
+      ["Patrimonio neto", money0(sel.total), ""],
+      ["Cambio en el mes", prevRow ? fmtMoney(sel.total - prevRow.total, B, true).replace(" " + B, "") : "—", prevRow ? (sel.total >= prevRow.total ? "pos" : "neg") : ""],
+      ["En el año", decRow ? fmtMoney(sel.total - decRow.total, B, true).replace(" " + B, "") + pct(sel.total, decRow.total) : "—", decRow ? (sel.total >= decRow.total ? "pos" : "neg") : ""],
+    ];
+    const n = rows.length, every = n > 36 ? Math.ceil(n / 6) : n > 12 ? Math.ceil(n / 6) : 1;
+    const kindsUsed = Object.keys(KINDS).filter((k) => rows.some((r) => r.kinds[k] > 0));
+    const chart = stackChart("patchart", {
+      labels: rows.map((r) => (n > 12 ? `${monthShort(r.m)} ${r.m.slice(2, 4)}` : monthShort(r.m))),
+      stacks: rows.map((r) => kindsUsed.filter((k) => r.kinds[k] > 0).map((k) => ({ cls: KIND_CLS[k], v: r.kinds[k] }))),
+      legend: kindsUsed.map((k) => ({ cls: KIND_CLS[k], name: KINDS[k] })),
+      tips: rows.map((r) => ({ title: capFirst(monthLong(r.m)) + (r.stale ? " · con valores de meses anteriores" : ""),
+        rows: [...kindsUsed.map((k) => ["", KINDS[k], fmtMoney(r.kinds[k], B)]), ["", "total", fmtMoney(r.total, B)]] })),
+      every,
+    });
+    // Where the month's change came from.
+    const parts = [["savings", "Dinero nuevo", sel.newMoney, "lo que ahorraste y metiste en tus cuentas (menos lo que sacaste)"],
+      ["mkt", "Mercado", sel.market, "lo que subieron o bajaron tus inversiones y la vivienda"],
+      ["fx", "Divisa", sel.fx, `cómo cambió el valor en ${B} por los tipos de cambio`]];
+    if (Math.abs(sel.opening) > 0.5) parts.push(["prev", "Cuentas nuevas", sel.opening, "saldo inicial de cuentas que aparecen este mes"]);
+    const anaSav = await monthSavings(sel.m);
+    const last12 = rows.slice(Math.max(1, rows.length - 12));
+    const decomp = last12.length ? columnChart("patdec", {
+      labels: last12.map((r) => monthShort(r.m)),
+      series: [{ key: "savings", name: "Dinero nuevo", values: last12.map((r) => r.newMoney) }, { key: "mkt", name: "Mercado", values: last12.map((r) => r.market) }, { key: "fx", name: "Divisa", values: last12.map((r) => r.fx) }],
+      tips: last12.map((r) => ({ title: capFirst(monthLong(r.m)), rows: [["savings", "dinero nuevo", fmtMoney(r.newMoney, B, true)], ["mkt", "mercado", fmtMoney(r.market, B, true)], ["fx", "divisa", fmtMoney(r.fx, B, true)]] })),
+    }) : "";
+    const share = (obj, label) => {
+      const tot = Object.values(obj).reduce((a, b) => a + b, 0) || 1;
+      return Object.entries(obj).filter(([, v]) => Math.abs(v) > 0.5).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="pshare"><span>${esc(label(k))}</span><span class="pbar"><i style="width:${Math.max(1, (v / tot) * 100).toFixed(1)}%"></i></span><b>${Math.round((v / tot) * 100)}%</b><span class="mute">${fmtCompact(v)}</span></div>`).join("");
+    };
+    const tagTot = {}; P.accounts.forEach((a) => { if (a.tag && sel.acc[a.id]) tagTot[a.tag] = (tagTot[a.tag] || 0) + sel.acc[a.id].base; });
+    body = `<div class="kpis pkpis">${kpis.map(([l, v, c]) => `<div class="kpi"><span class="tl">${l}</span><b class="${c}">${v}</b></div>`).join("")}</div>
+      ${sel.stale ? `<p class="hint">${sel.stale === 1 ? "1 cuenta usa" : `${sel.stale} cuentas usan`} el valor de un mes anterior: actualízalas con «Actualizar saldos».</p>` : ""}
+      ${missing.length ? `<p class="hint warnline">Faltan tipos de cambio para ${esc(missing.join(", "))}: esas cuentas no se suman hasta que se descarguen (necesita conexión).</p>` : ""}
+      <h3>Evolución</h3><div class="card">${chart}</div>
+      <h3>De dónde viene el cambio · ${monthLong(sel.m)}</h3>
+      <div class="card">
+        ${prevRow ? `<div class="pdec">${parts.map(([k, l, v, d]) => `<div class="pdec-row"><i class="sw s-${k}"></i><div><b>${l}</b><span class="mute small">${d}</span></div><b class="${v >= 0 ? "pos" : "neg"}">${fmtMoney(v, B, true).replace(" " + B, "")}</b></div>`).join("")}
+          <div class="pdec-row tot"><i class="sw"></i><div><b>Cambio total</b></div><b>${fmtMoney(sel.total - prevRow.total, B, true).replace(" " + B, "")}</b></div></div>
+          ${anaSav != null ? `<p class="hint">En Análisis, ingresos − gastos de ${monthLong(sel.m).split(" ")[0]} = <b>${fmtMoney(anaSav, B, true)}</b>. ${Math.abs(anaSav - sel.newMoney) > Math.max(50, Math.abs(anaSav) * 0.1) ? "Si no se parece al «dinero nuevo», puede faltar algún saldo por actualizar o algún movimiento por apuntar." : "Cuadra con el dinero nuevo."}</p>` : ""}`
+        : `<p class="mute">Es el primer mes con saldos: a partir del siguiente verás de dónde viene cada cambio.</p>`}
+        ${last12.length > 1 ? `<p class="lbl">Últimos meses</p>${decomp}` : ""}
+      </div>
+      <h3>Reparto · ${monthLong(sel.m)}</h3>
+      <div class="card"><p class="lbl">Por tipo</p>${share(sel.kinds, (k) => KINDS[k])}
+        <p class="lbl">Por moneda</p>${share(sel.cur, (k) => k)}
+        ${Object.keys(tagTot).length ? `<p class="lbl">Apartados</p>${Object.entries(tagTot).map(([t, v]) => `<div class="pshare"><span>${esc(t)}</span><span></span><b></b><span>${fmtCompact(v)}</span></div>`).join("")}` : ""}</div>`;
+  }
+  const monthsNav = rows.length > 1 ? `<div class="monthnav pnav"><button class="iconbtn" id="pprev" aria-label="Mes anterior" ${selIdx <= 0 ? "disabled" : ""}>${I.back}</button><b>${capFirst(monthLong(pat.month))}</b><button class="iconbtn" id="pnext" aria-label="Mes siguiente" ${selIdx >= rows.length - 1 ? "disabled" : ""}>${I.chev}</button></div>` : "";
+  const accRows = (kind) => P.accounts.filter((a) => a.kind === kind && !a.archived).map((a) => {
+    const v = sel?.acc[a.id], lastB = (P.byAcc[a.id] || []).slice(-1)[0];
+    return `<button class="paccrow" data-acc="${esc(a.id)}"><span class="pacc-name"><b>${esc(a.name)}</b><span class="mute small">${esc([a.institution, a.tag].filter(Boolean).join(" · ") || KINDS[a.kind])}${lastB ? ` · act. ${monthShort(lastB.month)} ${lastB.month.slice(2, 4)}` : " · sin saldo"}</span></span>
+      <span class="pacc-val">${v ? `<b>${fmtMoney(v.local, a.currency)}</b>${a.currency !== B ? `<span class="mute small">${fmtMoney(v.base, B)}</span>` : ""}` : `<span class="mute">—</span>`}</span></button>`;
+  }).join("");
+  return `<section class="view wrap"><h2>Patrimonio</h2>
+    <p class="sub">Valor a final de cada mes · en ${B}</p>
+    ${monthsNav}
+    <button class="btn primary full" id="patupd">Actualizar saldos</button>
+    ${body}
+    <h3>Cuentas</h3>
+    ${Object.keys(KINDS).map((k) => { const r = accRows(k); return r ? `<p class="lbl">${KINDS[k]}</p><div class="card list">${r}</div>` : ""; }).join("")}
+    <button class="btn full" id="pataddacc">Añadir cuenta</button>
+    ${P.accounts.some((a) => a.archived) ? `<p class="hint">${P.accounts.filter((a) => a.archived).length} cuenta(s) archivada(s): siguen contando en los meses en que tenían saldo.</p>` : ""}
+  </section>`;
+}
+
+// Income − expenses of a month in the base currency (what Análisis shows), or null if rates are missing.
+async function monthSavings(ym) {
+  const tx = await DB.range("transactions", "date", `${ym}-01`, `${ym}-31`);
+  let s = 0;
+  for (const t of tx) { if (t.date > todayISO()) continue; const v = toBase(t); if (v == null) return null; s += t.type === "income" ? v : -v; }
+  return tx.length ? s : null;
+}
+
+function bindPatrimonio() {
+  $("#patseed") && ($("#patseed").onclick = seedAccounts);
+  $$("#pataddacc").forEach((b) => (b.onclick = () => openAccountForm(null)));
+  $("#patupd") && ($("#patupd").onclick = () => openBalances(pat.month || todayISO().slice(0, 7)));
+  $("#pprev") && ($("#pprev").onclick = () => { pat.month = shiftMonth(pat.month, -1); render(); });
+  $("#pnext") && ($("#pnext").onclick = () => { pat.month = shiftMonth(pat.month, 1); render(); });
+  $$("[data-acc]").forEach((b) => (b.onclick = () => openAccountSheet(b.dataset.acc)));
+  bindCharts();
+}
+
+async function seedAccounts() {
+  const d = $("#form");
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Tus cuentas</b><span style="width:70px"></span></div>
+    <p class="hint">Marca las que quieras crear. Luego puedes cambiar el nombre, la moneda o el tipo de cada una.</p>
+    <div class="card list">${SUGGESTED_ACCOUNTS.map(([n, inst, c, k, tag], i) => `<label class="seedrow"><input type="checkbox" data-i="${i}" checked><span><b>${esc(n)}</b><span class="mute small">${esc([inst, KINDS[k], tag].filter(Boolean).join(" · "))}</span></span><span class="mute">${c}</span></label>`).join("")}</div>
+    <button type="button" class="btn primary full" data-act="go">Crear cuentas</button></div>`;
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("[data-act=go]", d).onclick = async () => {
+    const now = Date.now();
+    const list = $$("input[data-i]", d).filter((x) => x.checked).map((x, j) => { const [name, institution, currency, kind, tag] = SUGGESTED_ACCOUNTS[+x.dataset.i];
+      return { id: "acc:" + uid(), name, institution, currency, kind, tag: tag || "", order: j, archived: false, createdAt: now }; });
+    await DB.putMany("accounts", list);
+    const add = [...new Set(list.map((a) => a.currency))].filter((c) => !S.currencies.includes(c));
+    if (add.length) { S.currencies.push(...add); await saveSettings(); }
+    d.close(); toast(`${list.length} cuentas creadas`); render();
+    if (await syncFx()) render();
+  };
+  d.showModal(); d.scrollTop = 0;
+}
+
+async function openAccountForm(id) {
+  const a = id ? await DB.get("accounts", id) : { name: "", institution: "", currency: S.baseCurrency, kind: "cash", tag: "" };
+  const d = $("#form");
+  d.innerHTML = `<form class="sheet" id="accf">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>${id ? "Editar cuenta" : "Nueva cuenta"}</b><button class="linkbtn strong" data-act="save">Guardar</button></div>
+    <label class="lbl">Nombre</label><input class="field" name="name" value="${esc(a.name)}" required autocomplete="off">
+    <label class="lbl">Entidad</label><input class="field" name="institution" value="${esc(a.institution)}" autocomplete="off" placeholder="DBS, Renta4, Endowus…">
+    <label class="lbl">Tipo</label>
+    <div class="seg three" role="radiogroup">${Object.entries(KINDS).map(([k, l]) => `<button type="button" data-kind="${k}" aria-selected="${a.kind === k}">${l}</button>`).join("")}</div>
+    <label class="lbl">Moneda</label><select class="field" name="currency">${Object.entries(CURRENCIES).map(([c, n]) => `<option value="${c}" ${c === a.currency ? "selected" : ""}>${c} · ${esc(n)}</option>`).join("")}</select>
+    <label class="lbl">Apartado (opcional)</label><select class="field" name="tag">${[...new Set([...TAGS, a.tag || ""])].map((t) => `<option value="${esc(t)}" ${t === (a.tag || "") ? "selected" : ""}>${t ? esc(t) : "Ninguno"}</option>`).join("")}</select>
+    ${id ? `<button type="button" class="btn full" data-act="archive">${a.archived ? "Desarchivar" : "Archivar (ya no la uso)"}</button><button type="button" class="btn danger full" data-act="delete">Borrar cuenta y sus saldos</button>` : ""}
+  </form>`;
+  let kind = a.kind;
+  $$("[data-kind]", d).forEach((b) => (b.onclick = () => { kind = b.dataset.kind; $$("[data-kind]", d).forEach((x) => x.setAttribute("aria-selected", x === b)); }));
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("#accf", d).onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target), name = String(f.get("name")).trim(); if (!name) return;
+    const all = await DB.all("accounts");
+    const rec = { ...a, id: id || "acc:" + uid(), name, institution: String(f.get("institution")).trim(), currency: f.get("currency"), kind, tag: f.get("tag"),
+      order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now() };
+    await DB.put("accounts", rec);
+    if (!S.currencies.includes(rec.currency)) { S.currencies.push(rec.currency); await saveSettings(); }
+    d.close(); render(); if (await syncFx()) render();
+  };
+  if (id) {
+    $("[data-act=archive]", d).onclick = async () => { await DB.put("accounts", { ...a, archived: !a.archived }); d.close(); render(); };
+    $("[data-act=delete]", d).onclick = async () => {
+      d.close();
+      const bal = (await DB.all("balances")).filter((b) => b.accountId === id);
+      if (!(await confirmBox(`Se borrará «${a.name}» y sus ${bal.length} saldos. No se puede deshacer.`, "Borrar", true))) return;
+      await DB.delMany("balances", bal.map((b) => b.id)); await DB.del("accounts", id); toast("Cuenta borrada"); render();
+    };
+  }
+  d.showModal();
+}
+
+// One account: its month-end values, newest first, each removable.
+async function openAccountSheet(id) {
+  const a = await DB.get("accounts", id); if (!a) return;
+  const bal = (await DB.all("balances")).filter((b) => b.accountId === id).sort((x, y) => y.month.localeCompare(x.month));
+  const d = $("#form");
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cerrar</button><b>${esc(a.name)}</b><button type="button" class="linkbtn strong" data-act="edit">Editar</button></div>
+    <p class="mute">${esc([a.institution, KINDS[a.kind], a.currency, a.tag].filter(Boolean).join(" · "))}</p>
+    ${bal.length ? `<div class="card list">${bal.map((b) => `<div class="balrow"><span>${capFirst(monthLong(b.month))}</span><span><b>${fmtMoney(b.value, a.currency)}</b>${b.flow ? `<span class="mute small">${b.flow > 0 ? "aportado" : "retirado"} ${fmtMoney(Math.abs(b.flow), a.currency)}</span>` : ""}</span><button class="x" data-delbal="${esc(b.id)}" aria-label="Borrar saldo de ${esc(monthLong(b.month))}">×</button></div>`).join("")}</div>`
+      : `<p class="mute">Sin saldos todavía. Usa «Actualizar saldos».</p>`}
+  </div>`;
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("[data-act=edit]", d).onclick = () => { d.close(); openAccountForm(id); };
+  $$("[data-delbal]", d).forEach((b) => (b.onclick = async () => { await DB.del("balances", b.dataset.delbal); b.closest(".balrow").remove(); render(); }));
+  d.showModal();
+}
+
+// Month-end values for every account, for one month. Empty fields are left as they were.
+async function openBalances(month) {
+  const P = await loadPatrimonio();
+  const accs = P.accounts.filter((a) => !a.archived);
+  const d = $("#form");
+  const fmtIn = (n) => (n == null ? "" : String(Math.round(n * 100) / 100).replace(".", ","));
+  const prev = shiftMonth(month, -1);
+  const row = (a) => {
+    const own = (P.byAcc[a.id] || []).find((b) => b.month === month), before = valAt(P.byAcc[a.id], prev);
+    return `<div class="balin">
+      <div class="balin-head"><b>${esc(a.name)}</b><span class="mute small">${a.currency}${before ? ` · ${monthShort(prev)}: ${fmtMoney(before.value, a.currency)}` : ""}</span></div>
+      <input class="field" inputmode="decimal" data-val="${esc(a.id)}" value="${own ? fmtIn(own.value) : ""}" placeholder="${before ? fmtIn(before.value) : "Valor a fin de mes"}" autocomplete="off">
+      ${a.kind === "invest" ? `<input class="field small" inputmode="decimal" data-flow="${esc(a.id)}" value="${own && own.flow ? fmtIn(own.flow) : ""}" placeholder="Aportado este mes (− si retiraste)" autocomplete="off">` : ""}
+    </div>`;
+  };
+  d.innerHTML = `<form class="sheet tall" id="balf">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Saldos</b><button class="linkbtn strong" data-act="save">Guardar</button></div>
+    <div class="monthnav pnav"><button type="button" class="iconbtn" data-m="-1" aria-label="Mes anterior">${I.back}</button><b>${capFirst(monthLong(month))}</b><button type="button" class="iconbtn" data-m="1" aria-label="Mes siguiente" ${month >= todayISO().slice(0, 7) ? "disabled" : ""}>${I.chev}</button></div>
+    <p class="hint">Escribe cuánto vale cada cuenta a final de mes (o hoy, si es el mes en curso), en su moneda. Lo que dejes vacío se queda como estaba. En las inversiones, apunta también lo que metiste o sacaste ese mes: así se separa tu ahorro de lo que hizo el mercado.</p>
+    ${Object.keys(KINDS).map((k) => { const l = accs.filter((a) => a.kind === k); return l.length ? `<p class="lbl">${KINDS[k]}</p>${l.map(row).join("")}` : ""; }).join("")}
+    <button class="btn primary full">Guardar ${monthLong(month).split(" ")[0]}</button>
+  </form>`;
+  const collect = () => {
+    const out = [];
+    accs.forEach((a) => {
+      const vi = $(`[data-val="${CSS.escape(a.id)}"]`, d), fi = $(`[data-flow="${CSS.escape(a.id)}"]`, d);
+      const rawV = vi.value.trim(), rawF = fi ? fi.value.trim().replace(/^[−–]/, "-") : "";
+      const own = (P.byAcc[a.id] || []).find((b) => b.month === month);
+      if (!rawV && !own) return;
+      const neg = rawF.startsWith("-"), fl = rawF ? parseAmount(rawF.replace(/^[-+]/, "")) : 0;
+      const value = rawV ? parseAmount(rawV.replace(/^[-+]/, "")) * (rawV.startsWith("-") ? -1 : 1) : null;
+      if (rawV && !Number.isFinite(value)) throw new Error(`Importe no válido en ${a.name}`);
+      if (rawF && !Number.isFinite(fl)) throw new Error(`Aportación no válida en ${a.name}`);
+      if (value == null) { out.push({ del: own.id }); return; }
+      out.push({ id: `${a.id}|${month}`, accountId: a.id, month, value, flow: (neg ? -1 : 1) * (fl || 0), updatedAt: Date.now() });
+    });
+    return out;
+  };
+  const save = async () => {
+    let list; try { list = collect(); } catch (e) { toast(e.message); return false; }
+    await DB.putMany("balances", list.filter((x) => !x.del));
+    const dels = list.filter((x) => x.del).map((x) => x.del); if (dels.length) await DB.delMany("balances", dels);
+    return true;
+  };
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $$("[data-m]", d).forEach((b) => (b.onclick = async () => { if (await save()) openBalances(shiftMonth(month, +b.dataset.m)); }));
+  $("#balf", d).onsubmit = async (e) => {
+    e.preventDefault();
+    if (!(await save())) return;
+    d.close(); pat.month = month; toast(`Saldos de ${monthLong(month).split(" ")[0]} guardados`); render();
+    if (await syncFx()) render();
+  };
+  if (!d.open) d.showModal();
+  d.scrollTop = 0;
+}
+
 /* ---------- selector de mes (Entrada) ---------- */
 // Years (newest first) with a grid of 12 months; months with movements show how many.
 // Resolves with "YYYY-MM", or null if closed.
@@ -2088,7 +2403,7 @@ async function cycleBase() {
 }
 
 /* ---------- router ---------- */
-const BINDERS = { evaluacion: bindEvaluacion, presupuesto: bindPresupuesto, analisis: bindAnalisis, entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
+const BINDERS = { patrimonio: bindPatrimonio, evaluacion: bindEvaluacion, presupuesto: bindPresupuesto, analisis: bindAnalisis, entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
 function route() { const r = location.hash.slice(1); return VIEWS[r] ? r : "entrada"; }
 
 async function render() {
