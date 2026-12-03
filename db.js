@@ -5,7 +5,8 @@
 //                   categoryId, subId|null, note, createdAt, updatedAt }
 //                 amount is always positive, in the original currency.
 //   categories    { id, type, name, parentId|null, order, archived }
-//   budgets       { id: "YYYY-MM|categoryId", period: "YYYY-MM", categoryId, amount, currency }
+//   budgets       budget line items ("partidas"): { id: "item:…", kind: "item", type, categoryId, subId,
+//                   name, amount, currency, repeat, months, start, end, skip, fixed } (see app.js)
 //   fx            { id: "YYYY-MM-DD|CUR", date, currency, perEUR }   (used from step 3)
 //   meta          { key, ... }   settings and app bookkeeping
 //

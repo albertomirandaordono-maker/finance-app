@@ -11,7 +11,7 @@
 --grid:light-dark(#eceeed,#2c312f);--axis:light-dark(#c2c8c4,#4a504d);--s-prev:light-dark(#a9b1ad,#646b68);
 --c0:light-dark(#c9cfcc,#4e5452);--c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c3:light-dark(#00b894,#00a888);--c4:light-dark(#f2a600,#d28e05);
 --c5:light-dark(#ee7fac,#e24d8b);--c6:light-dark(#008a17,#0aac23);--c7:light-dark(#6a4ce2,#9887ef);
---good:light-dark(#0f7a3d,#53c556);--bad:light-dark(#b42318,#ff7a6e)}
+--good:light-dark(#0f7a3d,#53c556);--warn:light-dark(#a35200,#f2a600);--bad:light-dark(#b42318,#ff7a6e)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
@@ -308,3 +308,27 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .field.bad{outline:2px solid var(--bad)}
 .linkbtn.danger{color:var(--red);font-weight:500}
 .empty .btn.full + .btn.full{margin-top:8px}
+
+/* presupuesto por partidas */
+.budtools{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px;margin:6px 0 12px}
+.budtools .btn{min-height:40px;padding:8px 10px;font-size:14px}
+.stpill{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:1px 8px;margin-right:4px;vertical-align:1px}
+.stpill.ok{background:color-mix(in srgb,var(--good) 14%,transparent);color:var(--good)}
+.stpill.ahead{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.stpill.over{background:color-mix(in srgb,var(--bad) 13%,transparent);color:var(--bad)}
+.bcat{padding-bottom:6px}
+.bcat-head{display:flex;gap:12px;align-items:center;padding-bottom:8px}
+.bitem{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;border:0;border-top:1px solid var(--line);background:transparent;color:var(--ink);text-align:left;padding:9px 0 9px 48px}
+.bi-name{display:flex;flex-direction:column;min-width:0}
+.bi-name b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bi-name .mute{font-size:12px}
+.bi-amt{font-variant-numeric:tabular-nums;white-space:nowrap}
+.bcat .linkbtn.small{min-height:36px;padding:4px 0 4px 48px;font-size:14px}
+.seg button small{display:block;font-size:11px;font-weight:400;color:var(--mute)}
+.seg button:has(small){min-height:52px;line-height:1.2}
+.monthchips{margin-top:8px}
+.monthchips .chip{min-width:52px;justify-content:center}
+.dates label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--mute)}
+.plan12 .cmp-row{grid-template-columns:minmax(0,1fr) 72px 72px 72px}
+.prow{width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:inherit}
+.prow:last-child{border-bottom:0}

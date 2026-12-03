@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso5";
+const APP_VERSION = "1.0.0-paso5.1";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -212,7 +212,7 @@ async function viewSettings() {
     <h3>Datos</h3>
     <div class="card">
       <p class="stat"><span>Movimientos</span><b>${counts.transactions}</b></p>
-      <p class="stat"><span>Presupuestos</span><b>${counts.budgets}</b></p>
+      <p class="stat"><span>Partidas de presupuesto</span><b>${counts.budgets}</b></p>
       <p class="stat"><span>Almacenamiento protegido</span><b>${persisted === true ? "Sí" : persisted === false ? "No" : "—"}</b></p>
       ${persisted === false ? `<p class="hint">En iPhone, añade la app a la pantalla de inicio (Compartir → Añadir a pantalla de inicio) para que el sistema no borre los datos. Haz también copias de seguridad de vez en cuando.</p>` : ""}
       <div class="row2"><button class="btn" id="export">Exportar copia</button><button class="btn" id="import">Restaurar copia</button></div>
@@ -1067,136 +1067,221 @@ function bindAnalisis() {
   bindCharts();
 }
 
-/* ---------- presupuesto ---------- */
-// One record per month and parent category: { id: "YYYY-MM|catId", period, categoryId, amount, currency }.
-// Amounts are kept in the currency they were typed in (the base currency at that time) and
-// converted for display, so switching SGD → EUR keeps old budgets meaningful.
+/* ---------- presupuesto (bottom-up, por partidas) ---------- */
+// The plan is a list of line items ("partidas") kept in the "budgets" store:
+//   { id: "item:…", kind: "item", type, categoryId, subId|null, name, amount, currency,
+//     repeat: "monthly"|"months"|"once", months: [1..12], start: "YYYY-MM", end: "YYYY-MM"|null,
+//     skip: ["YYYY-MM"], fixed: bool, createdAt }
+// A category's budget for a month is the sum of its items active that month.
+// fixed = paid in one go (rent, taxes, salary); variable = spent little by little (food), so by
+// day 10 of a 30-day month a third of it is expected to be gone.
 let bud = { month: todayISO().slice(0, 7), type: "expense" };
+const budHist = { undo: [], redo: [] };
 
-const budId = (period, cat) => `${period}|${cat}`;
-const shortYM = (ym) => { const m = monthShort(ym); return `${m[0].toUpperCase()}${m.slice(1)} ${ym.slice(0, 4)}`; };
-function budBase(b) {
-  if (b.currency === S.baseCurrency) return b.amount;
-  const r = FX.rate(b.currency, S.baseCurrency, `${b.period}-01`);
-  return r ? b.amount * r.rate : null;
+const MONTHS_SHORT = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"];
+const shortYM = (ym) => `${MONTHS_SHORT[+ym.slice(5) - 1]} ${ym.slice(0, 4)}`;
+const capFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+async function loadItems() {
+  const all = await DB.all("budgets");
+  // The first version stored one total per month and category; those were only averages, so they go.
+  const old = all.filter((b) => b.kind !== "item");
+  if (old.length) await DB.delMany("budgets", old.map((b) => b.id));
+  return all.filter((b) => b.kind === "item");
 }
-// Suggested amounts look friendly: 5s below 100, 10s below 1.000, 50s above.
+const activeIn = (it, ym) => ym >= it.start && (!it.end || ym <= it.end)
+  && (it.repeat !== "months" || it.months.includes(+ym.slice(5))) && !(it.skip || []).includes(ym);
+function itemBase(it, ym) {
+  if (it.currency === S.baseCurrency) return it.amount;
+  const r = FX.rate(it.currency, S.baseCurrency, `${ym}-01`);
+  return r ? it.amount * r.rate : null;
+}
+function repeatLabel(it) {
+  if (it.repeat === "once") return capFirst(shortYM(it.start));
+  const base = it.repeat === "monthly" ? "Cada mes" : it.months.slice().sort((a, b) => a - b).map((m) => MONTHS_SHORT[m - 1]).join(", ");
+  return capFirst(base) + (it.end ? ` hasta ${shortYM(it.end)}` : "");
+}
 const roundBudget = (v) => { const step = v < 100 ? 5 : v < 1000 ? 10 : 50; return Math.round(v / step) * step; };
 
-// Actuals per parent category for a set of months: { "YYYY-MM": { catId: value } } in the base currency.
+// Plan of a month: per category { P planned, F fixed part, V variable part, items[] }.
+function planOf(items, ym, type) {
+  const out = {};
+  items.filter((it) => (!type || it.type === type) && activeIn(it, ym)).forEach((it) => {
+    const v = itemBase(it, ym); if (v == null) return;
+    const c = (out[it.categoryId] ||= { P: 0, F: 0, V: 0, items: [] });
+    c.P += v; c[it.fixed ? "F" : "V"] += v; c.items.push({ it, v });
+  });
+  return out;
+}
+// Actual amounts per month, by category and by subcategory, in the base currency.
 async function actualsByMonth(fromYM, toYM) {
   const list = await DB.range("transactions", "date", `${fromYM}-01`, `${toYM}-31`);
   const out = {};
   list.forEach((t) => {
     const v = toBase(t); if (v == null) return;
-    const ym = t.date.slice(0, 7);
-    (out[ym] ||= {})[t.categoryId] = (out[ym][t.categoryId] || 0) + v;
+    const m = (out[t.date.slice(0, 7)] ||= { cat: {}, sub: {} });
+    m.cat[t.categoryId] = (m.cat[t.categoryId] || 0) + v;
+    if (t.subId) m.sub[t.subId] = (m.sub[t.subId] || 0) + v;
   });
   return out;
 }
-
-// Reference figures to suggest a budget for `ym`: averages of the last complete months before
-// min(ym, this month), last month, and the same month a year earlier.
-async function budgetRefs(ym) {
-  const cm = todayISO().slice(0, 7), ref = ym < cm ? ym : cm;
+// References to size an item: 12- and 3-month averages, last month and the same month last year.
+async function budgetRefs(ym, catId, subId) {
+  const cm = todayISO().slice(0, 7), ref = ym < cm ? ym : cm, ly = shiftMonth(ym, -12);
   const first = (await DB.all("transactions")).reduce((m, t) => (!m || t.date < m ? t.date : m), null);
   const firstYM = first ? first.slice(0, 7) : ref;
-  const ly = shiftMonth(ym, -12);
-  const from = [shiftMonth(ref, -12), ly].sort()[0];
-  const act = await actualsByMonth(from, shiftMonth(ref, -1) > ly ? shiftMonth(ref, -1) : ly);
-  // Months actually covered by the history, so a short history is not averaged with empty months.
+  const lastM = shiftMonth(ref, -1);
+  const act = await actualsByMonth([shiftMonth(ref, -12), ly].sort()[0], [lastM, ly].sort()[1]);
+  const get = (m) => (subId ? act[m]?.sub[subId] : act[m]?.cat[catId]) || 0;
   const avg = (n) => {
-    const months = Array.from({ length: n }, (_, i) => shiftMonth(ref, -n + i)).filter((m) => m >= firstYM);
-    const out = {};
-    if (!months.length) return out;
-    months.forEach((m) => Object.entries(act[m] || {}).forEach(([c, v]) => (out[c] = (out[c] || 0) + v)));
-    Object.keys(out).forEach((c) => (out[c] /= months.length));
-    return out;
+    const ms = Array.from({ length: n }, (_, i) => shiftMonth(ref, -n + i)).filter((m) => m >= firstYM);
+    return ms.length ? ms.reduce((a, m) => a + get(m), 0) / ms.length : 0;
   };
-  return {
-    avg12: avg(12), avg3: avg(3),
-    last: act[shiftMonth(ref, -1)] || {}, lastLabel: shortYM(shiftMonth(ref, -1)),
-    ly: act[ly] || {}, lyLabel: shortYM(ly),
-  };
+  return [["Media 12 meses", avg(12)], ["Media 3 meses", avg(3)], [capFirst(shortYM(lastM)), get(lastM)], [capFirst(shortYM(ly)), get(ly)]].filter(([, v]) => v > 0);
 }
 
-async function monthBudgets(ym) { return DB.range("budgets", "period", ym, ym); }
+/* undo / redo: each change is a list of { id, before, after } (null = did not exist) */
+async function applyStates(changes, side) {
+  const put = changes.map((c) => c[side]).filter(Boolean);
+  const del = changes.filter((c) => !c[side]).map((c) => c.id);
+  if (del.length) await DB.delMany("budgets", del);
+  if (put.length) await DB.putMany("budgets", put);
+}
+async function commitPlan(label, changes) {
+  await applyStates(changes, "after");
+  budHist.undo.push({ label, changes }); budHist.redo = [];
+  render();
+  toast(label, { label: "Deshacer", fn: undoPlan });
+}
+async function undoPlan() {
+  const op = budHist.undo.pop(); if (!op) return;
+  await applyStates(op.changes, "before"); budHist.redo.push(op); render();
+  toast(`Deshecho: ${op.label.toLowerCase()}`);
+}
+async function redoPlan() {
+  const op = budHist.redo.pop(); if (!op) return;
+  await applyStates(op.changes, "after"); budHist.undo.push(op); render();
+  toast(`Rehecho: ${op.label.toLowerCase()}`);
+}
 
-// Replace a month's budgets with `amounts` ({ catId: value }); returns an undo function.
-async function setMonthBudgets(periods, amountsFor) {
-  const before = [];
-  for (const p of periods) before.push(...(await monthBudgets(p)));
-  const fresh = [];
-  periods.forEach((p) => Object.entries(amountsFor(p)).forEach(([cat, v]) => {
-    if (v > 0) fresh.push({ id: budId(p, cat), period: p, categoryId: cat, amount: Math.round(v * 100) / 100, currency: S.baseCurrency });
-  }));
-  await DB.delMany("budgets", before.map((b) => b.id));
-  await DB.putMany("budgets", fresh);
-  return async () => {
-    await DB.delMany("budgets", fresh.map((b) => b.id));
-    await DB.putMany("budgets", before);
-  };
+// Where a category stands: expected by today = fixed items in full + variable ones at the month's pace.
+function standing(P, F, V, A, when, pace) {
+  if (when === "future") return { E: 0, st: "future" };
+  const E = when === "past" ? P : F + V * pace;
+  if (P > 0 && A > P + 0.5) return { E, st: "over" };
+  if (when === "now" && A > E * 1.05 + 1) return { E, st: "ahead" };
+  return { E, st: "ok" };
+}
+const ST_LABEL = { over: "Excedido", ahead: "Por encima del ritmo", ok: "En línea", future: "" };
+
+function budBar(A, P, type, mark) {
+  const pct = P > 0 ? A / P : A > 0 ? 1 : 0;
+  const cls = type === "expense" && A > P + 0.5 ? "over" : `s-${type}`;
+  return `<span class="budtrack"><span class="budfill ${cls}" style="width:${Math.min(100, pct * 100)}%"></span>${mark != null && mark > 0 && mark < 1 ? `<i class="pace" style="left:${mark * 100}%"></i>` : ""}</span>`;
 }
 
 async function viewPresupuesto() {
   const B = S.baseCurrency, ym = bud.month, type = bud.type, cm = todayISO().slice(0, 7);
-  const budgets = await monthBudgets(ym);
-  const budOf = {}; let noRate = 0;
-  budgets.forEach((b) => { const v = budBase(b); if (v == null) noRate++; else budOf[b.categoryId] = v; });
-  const act = (await actualsByMonth(ym, ym))[ym] || {};
-  const refs = await budgetRefs(ym);
-  const sumType = (obj, t) => Object.entries(obj).filter(([id]) => id.startsWith(TYPE_PREFIX[t] + ":")).reduce((a, [, v]) => a + v, 0);
-  const totB = { expense: sumType(budOf, "expense"), income: sumType(budOf, "income") };
-  const totA = { expense: sumType(act, "expense"), income: sumType(act, "income") };
-  const isNow = ym === cm, past = ym < cm;
-  const D = +todayISO().slice(8), pace = isNow ? D / daysIn(ym) : past ? 1 : 0;
-  const hasAny = budgets.length > 0;
+  const items = await loadItems();
+  const when = ym < cm ? "past" : ym > cm ? "future" : "now";
+  const D = +todayISO().slice(8), pace = when === "now" ? D / daysIn(ym) : when === "past" ? 1 : 0;
+  const plan = planOf(items, ym, type), planAll = planOf(items, ym);
+  const act = (await actualsByMonth(ym, ym))[ym] || { cat: {}, sub: {} };
+  const isType = (id) => id.startsWith(TYPE_PREFIX[type] + ":");
+  const sum = (o, f) => Object.entries(o).filter(([id]) => isType(id)).reduce((a, [, v]) => a + f(v), 0);
+  const P = sum(plan, (c) => c.P), F = sum(plan, (c) => c.F), V = sum(plan, (c) => c.V), A = sum(act.cat, (v) => v);
+  const totP = (t) => Object.entries(planAll).filter(([id]) => id.startsWith(TYPE_PREFIX[t] + ":")).reduce((a, [, c]) => a + c.P, 0);
+  const savP = totP("income") - totP("expense");
 
   const nav = `<div class="monthnav">
       <button class="iconbtn" id="bprev" aria-label="Mes anterior">${I.back}</button>
       <h2>${monthLabel(parseISO(ym + "-01"))}</h2>
       <button class="iconbtn" id="bnext" aria-label="Mes siguiente">${I.chev}</button>
     </div>
-    ${isNow ? "" : `<p class="center"><button class="linkbtn" id="bnow">Volver al mes actual</button></p>`}`;
-
-  if (!hasAny) {
-    const prevHas = (await monthBudgets(shiftMonth(ym, -1))).length > 0;
-    return `<section class="view wrap">${nav}
-      <div class="card empty">
-        <p><b>Sin presupuesto para ${monthLong(ym)}.</b></p>
-        <p class="mute">Empieza con lo que has gastado e ingresado de media y ajusta lo que quieras.</p>
-        <button class="btn primary full" data-fill="avg12">Usar la media de los últimos 12 meses</button>
-        ${prevHas ? `<button class="btn full" data-fill="prev">Copiar de ${monthLong(shiftMonth(ym, -1))}</button>` : ""}
-        <button class="linkbtn" data-fillmore>Otras opciones</button>
-      </div>
-      ${typeSegB()}${budgetList(type, budOf, act, refs, pace, past || isNow, true)}
-    </section>`;
-  }
-
-  const tb = totB[type], ta = totA[type], over = ta > tb;
-  const verb = type === "expense" ? "Gastado" : "Ingresado";
-  const left = tb - ta;
-  const daysLeft = isNow ? daysIn(ym) - D : 0;
-  const savB = totB.income - totB.expense;
-  const summary = `<div class="card budsum">
-      <div class="budsum-top">
-        <div><span class="tl">${verb}${isNow ? " hasta hoy" : ""}</span><b>${money0(ta)}</b></div>
-        <div class="r"><span class="tl">Presupuesto</span><b class="mute2">${money0(tb)}</b></div>
-      </div>
-      ${budBar(ta, tb, type, isNow ? pace : null, true)}
-      <p class="hint">${!(past || isNow) ? `Mes futuro: aún no hay ${type === "expense" ? "gastos" : "ingresos"}.`
-        : type === "expense"
-          ? (over ? `<span class="bad">Te has pasado ${fmtMoney(-left, B)}.</span>` : `Quedan <b>${fmtMoney(left, B)}</b>${isNow ? ` para ${daysLeft} día${daysLeft === 1 ? "" : "s"} (unos ${money0(left / Math.max(1, daysLeft))} al día)` : ""}.`)
-          : (over ? `Has ingresado ${fmtMoney(-left, B)} más de lo previsto.` : `Faltan ${fmtMoney(left, B)} por ingresar.`)}</p>
-      <div class="budsav"><span>Ahorro previsto</span><b class="${savB >= 0 ? "pos" : "neg"}">${fmtMoney(savB, B, true)}</b>
-        <span class="mute">${totB.income > 0 ? `${Math.round((savB / totB.income) * 100)}% de los ingresos` : ""}</span></div>
-      ${noRate ? `<p class="hint warn">${noRate} importe${noRate > 1 ? "s" : ""} en otra moneda sin tipo de cambio todavía.</p>` : ""}
-      <div class="row2"><button class="btn" data-fillmore>Rellenar…</button><button class="btn" data-copyfwd>Copiar a meses siguientes…</button></div>
+    ${when === "now" ? "" : `<p class="center"><button class="linkbtn" id="bnow">Volver al mes actual</button></p>`}
+    <div class="budtools">
+      <button class="btn" id="bundo" ${budHist.undo.length ? "" : "disabled"} aria-label="Deshacer">↶ Deshacer</button>
+      <button class="btn" id="bredo" ${budHist.redo.length ? "" : "disabled"} aria-label="Rehacer">↷ Rehacer</button>
+      <button class="btn primary" data-additem="">+ Partida</button>
     </div>`;
 
-  return `<section class="view wrap">${nav}${typeSegB()}${summary}${budgetList(type, budOf, act, refs, pace, past || isNow)}
-    <p class="center"><button class="linkbtn danger" data-budclear>Borrar el presupuesto de ${monthLong(ym)}</button></p>
-  </section>`;
+  if (!items.length) {
+    return `<section class="view wrap">${nav}
+      <div class="card empty">
+        <p><b>Monta tu presupuesto partida a partida.</b></p>
+        <p class="mute">Por ejemplo: alquiler cada mes, el IRAS en el mes que toca, un importe aproximado para comida… Cada partida se repite sola en los meses que elijas y puedes deshacer cualquier cambio.</p>
+        <button class="btn primary full" data-additem="">Añadir la primera partida</button>
+      </div></section>`;
+  }
+
+  const sAll = standing(P, F, V, A, when, pace);
+  const verb = type === "expense" ? "Gastado" : "Ingresado";
+  const left = P - A, daysLeft = when === "now" ? daysIn(ym) - D : 0;
+  let msg;
+  if (when === "future") msg = `Mes futuro: planificados ${fmtMoney(P, B)} (${fmtMoney(F, B)} fijos y ${fmtMoney(V, B)} variables).`;
+  else if (type === "expense") {
+    msg = sAll.st === "over" ? `Te has pasado ${fmtMoney(-left, B)} del total planificado.`
+      : when === "now" ? `A estas alturas lo esperado eran unos <b>${fmtMoney(sAll.E, B)}</b> (fijos completos y variables al ritmo del mes). Quedan ${fmtMoney(left, B)} para ${daysLeft} día${daysLeft === 1 ? "" : "s"}.`
+        : `Te sobraron ${fmtMoney(left, B)}.`;
+  } else msg = left > 0 ? `Faltan ${fmtMoney(left, B)} por ingresar.` : `Has ingresado ${fmtMoney(-left, B)} más de lo planificado.`;
+  const pill = (st, t) => (st && st !== "future" ? `<span class="stpill ${t === "income" && st !== "ok" ? "ok" : st}">${t === "income" ? (st === "ok" ? "En línea" : "Por encima") : ST_LABEL[st]}</span>` : "");
+
+  const summary = `<div class="card budsum">
+      <div class="budsum-top">
+        <div><span class="tl">${verb}${when === "now" ? " hasta hoy" : ""}</span><b>${money0(A)}</b></div>
+        <div class="r"><span class="tl">Planificado</span><b class="mute2">${money0(P)}</b></div>
+      </div>
+      ${budBar(A, P, type, when === "now" && P > 0 ? sAll.E / P : null)}
+      <p class="hint">${pill(sAll.st, type)} ${msg}</p>
+      <div class="budsav"><span>Ahorro previsto</span><b class="${savP >= 0 ? "pos" : "neg"}">${fmtMoney(savP, B, true)}</b>
+        <span class="mute">${totP("income") > 0 ? `${Math.round((savP / totP("income")) * 100)}% de los ingresos` : ""}</span></div>
+    </div>`;
+
+  // Categories with items this month, then categories with spending but no plan.
+  const planned = parents(type).filter((c) => plan[c.id]).sort((a, b) => plan[b.id].P - plan[a.id].P);
+  const unplanned = parents(type).filter((c) => !plan[c.id] && (act.cat[c.id] || 0) > 0).sort((a, b) => act.cat[b.id] - act.cat[a.id]);
+  const catCard = (c) => {
+    const p = plan[c.id] || { P: 0, F: 0, V: 0, items: [] }, a = act.cat[c.id] || 0;
+    const s = standing(p.P, p.F, p.V, a, when, pace);
+    const d = p.P - a;
+    const note = when === "future" ? `${p.items.length} partida${p.items.length === 1 ? "" : "s"}`
+      : type === "expense" ? (d >= 0 ? `Quedan ${money0(d)}` : `${money0(-d)} de más`) : d > 0 ? `Faltan ${money0(d)}` : "Cumplido";
+    return `<div class="card bcat">
+      <div class="bcat-head">
+        <span class="txic">${CAT_ICONS(c.id)}</span>
+        <span class="budmain">
+          <span class="budtop"><b>${esc(c.name)}</b><span class="budval">${when === "future" ? money0(p.P) : `${money0(a)} <span class="mute">/ ${p.P ? money0(p.P) : "—"}</span>`}</span></span>
+          ${p.P ? budBar(a, p.P, type, when === "now" ? s.E / p.P : null) : ""}
+          <span class="budnote">${p.P ? pill(s.st, type) : `<span class="stpill over">Sin planificar</span>`} ${p.P ? note : ""}</span>
+        </span>
+      </div>
+      ${p.items.sort((x, y) => y.v - x.v).map(({ it, v }) => `<button class="bitem" data-item="${esc(it.id)}">
+        <span class="bi-name"><b>${esc(it.name)}</b><span class="mute">${esc(repeatLabel(it))} · ${it.fixed ? "fijo" : "variable"}${it.currency !== B ? ` · ${esc(fmtMoney(it.amount, it.currency))}` : ""}</span></span>
+        <span class="bi-amt">${money0(v)}</span></button>`).join("")}
+      <button class="linkbtn small" data-additem="${esc(c.id)}">+ Añadir partida</button>
+    </div>`;
+  };
+  const list = planned.length || unplanned.length
+    ? `<h3>Por categoría</h3>${planned.map(catCard).join("")}${unplanned.length ? `<h3>${type === "expense" ? "Gastado" : "Ingresado"} sin planificar</h3><div class="card list">${unplanned.map((c) => `<button class="budrow" data-additem="${esc(c.id)}">
+        <span class="txic">${CAT_ICONS(c.id)}</span><span class="budmain"><span class="budtop"><b>${esc(c.name)}</b><span class="budval">${money0(act.cat[c.id])}</span></span>
+        <span class="budnote">+ Añadir partida</span></span></button>`).join("")}</div>` : ""}`
+    : `<div class="card empty"><p class="mute">Sin ${type === "expense" ? "gastos" : "ingresos"} planificados en ${monthLong(ym)}.</p></div>`;
+
+  // Next 12 months of the plan.
+  const months = Array.from({ length: 12 }, (_, i) => shiftMonth(ym, i));
+  const rows = months.map((m) => {
+    const pa = planOf(items, m);
+    const t = (k) => Object.entries(pa).filter(([id]) => id.startsWith(TYPE_PREFIX[k] + ":")).reduce((a, [, c]) => a + c.P, 0);
+    return { m, e: t("expense"), i: t("income") };
+  });
+  const year = `<h3>Plan de los próximos 12 meses</h3>
+    <div class="card"><div class="cmp plan12">
+      <div class="cmp-row cmp-head"><span>Mes</span><span>Gastos</span><span>Ingresos</span><span>Ahorro</span></div>
+      ${rows.map((r) => `<button class="cmp-row prow" data-gomonth="${r.m}"><span class="cmp-name"><span>${capFirst(shortYM(r.m))}</span></span>
+        <span>${fmtCompact(r.e)}</span><span>${fmtCompact(r.i)}</span><span class="${r.i - r.e >= 0 ? "pos" : "neg"}">${fmtCompact(r.i - r.e)}</span></button>`).join("")}
+    </div></div>`;
+
+  return `<section class="view wrap">${nav}${typeSegB()}${summary}${list}${year}</section>`;
 }
 
 const typeSegB = () => `<div class="seg" role="tablist">
@@ -1204,150 +1289,144 @@ const typeSegB = () => `<div class="seg" role="tablist">
     <button role="tab" data-btype="income" aria-selected="${bud.type === "income"}">Ingresos</button>
   </div>`;
 
-// Progress bar: fill = actual / budget, red past 100%; optional tick at today's share of the month.
-function budBar(actual, budget, type, pace, big) {
-  const pct = budget > 0 ? actual / budget : actual > 0 ? 1 : 0;
-  const cls = type === "expense" && actual > budget ? "over" : `s-${type}`;
-  return `<span class="budtrack${big ? " big" : ""}"><span class="budfill ${cls}" style="width:${Math.min(100, pct * 100)}%"></span>${pace != null && pace > 0 && pace < 1 ? `<i class="pace" style="left:${pace * 100}%" title="Hoy"></i>` : ""}</span>`;
-}
-
-function budgetList(type, budOf, act, refs, pace, started, blank) {
-  const cats = parents(type).map((c) => ({ c, b: budOf[c.id] || 0, a: act[c.id] || 0, avg: refs.avg12[c.id] || 0 }));
-  cats.sort((x, y) => (y.b > 0) - (x.b > 0) || y.b - x.b || y.a - x.a || y.avg - x.avg);
-  const B = S.baseCurrency;
-  return `<h3>Por categoría</h3><div class="card list budlist">${cats.map(({ c, b, a, avg }) => {
-    let note;
-    if (b > 0) {
-      const d = b - a;
-      note = !started ? `Media 12 meses: ${money0(avg)}`
-        : type === "expense"
-          ? (d >= 0 ? `Quedan ${money0(d)}` : `<span class="bad">Pasado ${money0(-d)}</span>`)
-          : (d > 0 ? `Faltan ${money0(d)}` : `<span class="pos">Cumplido</span>`);
-    } else note = a > 0 && !blank ? `<span class="bad">Sin presupuesto</span>` : avg > 0 ? `Sin presupuesto · media ${money0(avg)}` : "Sin presupuesto";
-    return `<button class="budrow" data-bcat="${esc(c.id)}">
-      <span class="txic">${CAT_ICONS(c.id)}</span>
-      <span class="budmain">
-        <span class="budtop"><b>${esc(c.name)}</b><span class="budval">${started || a > 0 ? `${money0(a)} <span class="mute">/ ${b > 0 ? money0(b) : "—"}</span>` : b > 0 ? money0(b) : `<span class="mute">—</span>`}</span></span>
-        ${b > 0 ? budBar(a, b, type, started ? pace : null) : ""}
-        <span class="budnote">${note}</span>
-      </span></button>`;
-  }).join("")}</div><p class="hint">Toca una categoría para cambiar su importe. En ${B}.</p>`;
-}
-
-// Edit one category's budget, with quick picks from history.
-async function openBudgetForm(catId) {
+// Add or edit one item. catId preselects a category when adding.
+async function openItemForm(existing, catId) {
   const ym = bud.month, B = S.baseCurrency;
-  const cat = CATS.find((c) => c.id === catId);
-  const cur = await DB.get("budgets", budId(ym, catId));
-  const refs = await budgetRefs(ym);
-  const picks = [
-    ["Media 12 meses", refs.avg12[catId]], ["Media 3 meses", refs.avg3[catId]],
-    [refs.lastLabel, refs.last[catId]], [refs.lyLabel, refs.ly[catId]],
-  ].filter(([, v]) => v > 0);
-  const num = (v) => String(Math.round(v * 100) / 100).replace(".", ",");
-  const curVal = cur ? budBase(cur) : null;
+  const isNew = !existing;
+  const preCat = catId ? CATS.find((c) => c.id === catId) : null;
+  const f = existing ? { ...existing, months: [...(existing.months || [])], amountStr: String(existing.amount).replace(".", ",") } : {
+    type: preCat?.type || bud.type, categoryId: preCat?.id || null, subId: null, name: "", amountStr: "",
+    currency: B, repeat: "monthly", months: [+ym.slice(5)], start: ym, end: null, fixed: null,
+  };
+  const defFixed = () => f.type === "income" || f.repeat !== "monthly" || ["exp:vivienda", "exp:impuestos", "exp:educacion"].includes(f.categoryId);
+  let fixedTouched = !isNew, error = "", refs = [];
   const d = $("#form");
-  const toDec = 12 - +ym.slice(5);
-  d.innerHTML = `<div class="sheet">
-    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button>
-      <b class="budform-title">${CAT_ICONS(catId)}${esc(cat?.name || catId)}</b>
-      <button type="button" class="linkbtn strong" data-act="save">Guardar</button></div>
-    <p class="mute small">${monthLong(ym)} · ${cat?.type === "income" ? "ingreso previsto" : "gasto máximo"} en ${B}</p>
-    <input id="b-amt" class="field amount" inputmode="decimal" autocomplete="off" placeholder="0" value="${curVal != null ? num(curVal) : ""}">
-    ${picks.length ? `<p class="lbl">Referencias</p><div class="chips">${picks.map(([l, v]) => `<button type="button" class="chip" data-pick="${roundBudget(v)}">${esc(l)}: ${money0(v)}</button>`).join("")}</div>`
-      : `<p class="hint">Sin historial en esta categoría.</p>`}
-    ${toDec > 0 ? `<label class="check"><input type="checkbox" id="b-fwd"> Aplicar también a los meses siguientes hasta diciembre (${toDec})</label>` : ""}
-    ${cur ? `<button type="button" class="btn danger full" data-act="del">Quitar presupuesto</button>` : ""}
-  </div>`;
-  const inp = $("#b-amt", d);
-  $$("[data-pick]", d).forEach((b) => (b.onclick = () => { inp.value = b.dataset.pick.replace(".", ","); inp.focus(); }));
-  $("[data-act=cancel]", d).onclick = () => d.close();
-  const periods = () => [ym, ...($("#b-fwd", d)?.checked ? Array.from({ length: toDec }, (_, i) => shiftMonth(ym, i + 1)) : [])];
-  const write = async (v) => {
-    const ps = periods(), before = [];
-    for (const p of ps) { const o = await DB.get("budgets", budId(p, catId)); if (o) before.push(o); }
-    const fresh = v > 0 ? ps.map((p) => ({ id: budId(p, catId), period: p, categoryId: catId, amount: v, currency: B })) : [];
-    await DB.delMany("budgets", ps.map((p) => budId(p, catId)));
-    await DB.putMany("budgets", fresh);
-    d.close(); render();
-    return async () => { await DB.delMany("budgets", ps.map((p) => budId(p, catId))); await DB.putMany("budgets", before); render(); };
-  };
-  const save = async () => {
-    const raw = inp.value.trim();
-    const v = raw ? parseAmount(raw) : 0;
-    if (isNaN(v) || v < 0) { inp.classList.add("bad"); inp.focus(); return; }
-    const undo = await write(Math.round(v * 100) / 100);
-    if (periods().length > 1) toast(`Aplicado a ${periods().length} meses`, { label: "Deshacer", fn: undo });
-  };
-  $("[data-act=save]", d).onclick = save;
-  inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } };
-  $("[data-act=del]", d) && ($("[data-act=del]", d).onclick = async () => {
-    const undo = await write(0);
-    toast("Presupuesto quitado", { label: "Deshacer", fn: undo });
-  });
-  d.showModal(); d.scrollTop = 0; inp.focus(); inp.select();
-}
+  const loadRefs = async () => { refs = f.categoryId ? await budgetRefs(ym, f.categoryId, f.subId) : []; };
 
-// Fill the whole month (expenses and income) from a source.
-async function fillMonth(kind) {
-  const ym = bud.month;
-  let amounts;
-  if (kind === "prev") {
-    const prev = await monthBudgets(shiftMonth(ym, -1));
-    if (!prev.length) { toast(`${monthLong(shiftMonth(ym, -1))} no tiene presupuesto`); return; }
-    amounts = {}; prev.forEach((b) => { const v = budBase(b); if (v != null) amounts[b.categoryId] = v; });
-  } else {
-    const refs = await budgetRefs(ym);
-    const src = { avg12: refs.avg12, avg3: refs.avg3, ly: refs.ly }[kind];
-    amounts = {};
-    // Only active parent categories; tiny amounts (e.g. 0,01 placeholders) are left out.
-    CATS.filter((c) => !c.parentId && !c.archived).forEach((c) => { const v = roundBudget(src[c.id] || 0); if (v > 0) amounts[c.id] = v; });
-    if (!Object.keys(amounts).length) { toast("No hay historial suficiente para sugerir importes"); return; }
+  function draw() {
+    if (!fixedTouched) f.fixed = defFixed();
+    const cats = parents(f.type), subs = f.categoryId ? children(f.categoryId) : [];
+    const curs = S.currencies.includes(f.currency) ? S.currencies : [...S.currencies, f.currency];
+    const subName = f.subId && CATS.find((c) => c.id === f.subId)?.name;
+    d.innerHTML = `<div class="sheet tall">
+      <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button>
+        <b>${isNew ? "Nueva partida" : "Editar partida"}</b>
+        <button type="button" class="linkbtn strong" data-act="save">Guardar</button></div>
+      ${isNew ? `<div class="seg">
+        <button type="button" data-ftype="expense" aria-selected="${f.type === "expense"}">Gasto</button>
+        <button type="button" data-ftype="income" aria-selected="${f.type === "income"}">Ingreso</button></div>` : ""}
+      <p class="lbl">Categoría</p>
+      <div class="chips">${cats.map((c) => `<button type="button" class="chip ${c.id === f.categoryId ? "on" : ""}" data-fcat="${esc(c.id)}">${CAT_ICONS(c.id)}${esc(c.name)}</button>`).join("")}</div>
+      ${subs.length ? `<p class="lbl">Subcategoría (opcional)</p>
+        <div class="chips">${subs.map((c) => `<button type="button" class="chip ${c.id === f.subId ? "on" : ""}" data-fsub="${esc(c.id)}">${esc(c.name)}</button>`).join("")}</div>` : ""}
+      <label class="lbl" for="i-name">Nombre</label>
+      <input id="i-name" class="field" maxlength="60" autocomplete="off" placeholder="${esc(subName || "p. ej. Alquiler, IRAS, Supermercado")}" value="${esc(f.name)}">
+      <label class="lbl" for="i-amt">Importe ${f.repeat === "once" ? "" : "cada mes que toque"}</label>
+      <input id="i-amt" class="field amount" inputmode="decimal" autocomplete="off" placeholder="0" value="${esc(f.amountStr)}">
+      ${curs.length > 1 ? `<div class="chips cur">${curs.map((c) => `<button type="button" class="chip ${c === f.currency ? "on" : ""}" data-fcur="${c}">${c}</button>`).join("")}</div>` : ""}
+      ${refs.length ? `<p class="lbl">Lo real ${f.subId ? "de " + esc(subName) : "de la categoría"}</p><div class="chips">${refs.map(([l, v]) => `<button type="button" class="chip" data-pick="${roundBudget(v)}">${esc(l)}: ${money0(v)}</button>`).join("")}</div>` : ""}
+      <p class="lbl">Cuándo</p>
+      <div class="seg three">
+        <button type="button" data-frep="monthly" aria-selected="${f.repeat === "monthly"}">Cada mes</button>
+        <button type="button" data-frep="months" aria-selected="${f.repeat === "months"}">Algunos meses</button>
+        <button type="button" data-frep="once" aria-selected="${f.repeat === "once"}">Un solo mes</button>
+      </div>
+      ${f.repeat === "months" ? `<div class="chips monthchips">${MONTHS_SHORT.map((m, i) => `<button type="button" class="chip ${f.months.includes(i + 1) ? "on" : ""}" data-fmonth="${i + 1}">${m}</button>`).join("")}</div>` : ""}
+      <div class="row2 dates">
+        <label>${f.repeat === "once" ? "Mes" : "Desde"}<input type="month" class="field" id="i-start" value="${esc(f.start)}"></label>
+        ${f.repeat === "once" ? "" : `<label>Hasta (opcional)<input type="month" class="field" id="i-end" value="${esc(f.end || "")}"></label>`}
+      </div>
+      <p class="lbl">Tipo</p>
+      <div class="seg">
+        <button type="button" data-ffix="0" aria-selected="${!f.fixed}">Variable<small>se va ${f.type === "income" ? "cobrando" : "gastando"} poco a poco</small></button>
+        <button type="button" data-ffix="1" aria-selected="${!!f.fixed}">Fijo<small>un pago en el mes</small></button>
+      </div>
+      ${error ? `<p class="err">${esc(error)}</p>` : ""}
+      ${isNew ? "" : `<button type="button" class="btn danger full" data-act="del">Quitar partida</button>`}
+    </div>`;
+    const keep = () => { f.name = $("#i-name", d).value; f.amountStr = $("#i-amt", d).value; f.start = $("#i-start", d).value || f.start; const e = $("#i-end", d); if (e) f.end = e.value || null; };
+    const on = (sel, fn) => $$(sel, d).forEach((b) => (b.onclick = async () => { keep(); await fn(b); draw(); }));
+    on("[data-ftype]", async (b) => { if (f.type !== b.dataset.ftype) { f.type = b.dataset.ftype; f.categoryId = null; f.subId = null; refs = []; } });
+    on("[data-fcat]", async (b) => { f.categoryId = b.dataset.fcat; f.subId = null; await loadRefs(); });
+    on("[data-fsub]", async (b) => { f.subId = f.subId === b.dataset.fsub ? null : b.dataset.fsub; await loadRefs(); });
+    on("[data-fcur]", async (b) => { f.currency = b.dataset.fcur; });
+    on("[data-pick]", async (b) => { f.amountStr = b.dataset.pick.replace(".", ","); });
+    on("[data-frep]", async (b) => { f.repeat = b.dataset.frep; if (f.repeat === "months" && !f.months.length) f.months = [+f.start.slice(5)]; });
+    on("[data-fmonth]", async (b) => { const m = +b.dataset.fmonth; f.months = f.months.includes(m) ? f.months.filter((x) => x !== m) : [...f.months, m]; });
+    on("[data-ffix]", async (b) => { f.fixed = b.dataset.ffix === "1"; fixedTouched = true; });
+    $("[data-act=cancel]", d).onclick = () => d.close();
+    $("[data-act=save]", d).onclick = () => { keep(); save(); };
+    $("[data-act=del]", d) && ($("[data-act=del]", d).onclick = remove);
   }
-  const undo = await setMonthBudgets([ym], () => amounts);
-  render();
-  toast(`Presupuesto de ${monthLong(ym)} listo`, { label: "Deshacer", fn: async () => { await undo(); render(); } });
-}
 
-async function fillMenu() {
-  const ym = bud.month, prev = shiftMonth(ym, -1), ly = shiftMonth(ym, -12);
-  const k = await sheet(`Rellenar ${monthLong(ym)} (sustituye lo que haya)`, [
-    { key: "avg12", label: "Media de los últimos 12 meses" },
-    { key: "avg3", label: "Media de los últimos 3 meses" },
-    { key: "prev", label: `Copiar el presupuesto de ${monthLong(prev)}` },
-    { key: "ly", label: `Lo real de ${monthLong(ly)}` },
-  ]);
-  if (k) fillMonth(k);
-}
+  async function save() {
+    const amount = parseAmount(f.amountStr);
+    error = !f.categoryId ? "Elige una categoría." : !(amount > 0) ? "Pon un importe mayor que cero."
+      : !/^\d{4}-\d{2}$/.test(f.start) ? "Elige el mes de inicio."
+        : f.repeat === "months" && !f.months.length ? "Elige al menos un mes."
+          : f.end && f.end < f.start ? "El mes final es anterior al de inicio." : "";
+    if (error) { draw(); return; }
+    const sub = f.subId && CATS.find((c) => c.id === f.subId);
+    const rec = {
+      id: existing?.id || "item:" + uid(), kind: "item", type: f.type, categoryId: f.categoryId, subId: f.subId || null,
+      name: f.name.trim() || sub?.name || catName(f.categoryId), amount: Math.round(amount * 100) / 100, currency: f.currency,
+      repeat: f.repeat, months: f.repeat === "months" ? f.months.slice().sort((a, b) => a - b) : [],
+      start: f.start, end: f.repeat === "once" ? f.start : f.end || null, skip: existing?.skip || [], fixed: !!f.fixed,
+      createdAt: existing?.createdAt || Date.now(),
+    };
+    if (isNew) { d.close(); return commitPlan(`Partida añadida: ${rec.name}`, [{ id: rec.id, before: null, after: rec }]); }
+    // A recurring item that already ran before this month: ask how far the change goes.
+    let scope = "all";
+    if (existing.repeat !== "once" && existing.start < ym && activeIn(existing, ym)) {
+      scope = await sheet(`¿A qué meses aplicas el cambio en "${existing.name}"?`, [
+        { key: "from", label: `Desde ${shortYM(ym)} en adelante` },
+        { key: "only", label: `Solo en ${shortYM(ym)}` },
+        { key: "all", label: "A todos los meses, también los pasados" },
+      ]);
+      if (!scope) return;
+    }
+    d.close();
+    if (scope === "all") return commitPlan(`Partida cambiada: ${rec.name}`, [{ id: rec.id, before: existing, after: rec }]);
+    const old = { ...existing };
+    const fresh = { ...rec, id: "item:" + uid(), skip: [], createdAt: Date.now() };
+    if (scope === "from") { old.end = shiftMonth(ym, -1); fresh.start = ym; }
+    else { old.skip = [...(old.skip || []), ym]; Object.assign(fresh, { repeat: "once", months: [], start: ym, end: ym }); }
+    return commitPlan(`Partida cambiada: ${rec.name}`, [{ id: old.id, before: existing, after: old }, { id: fresh.id, before: null, after: fresh }]);
+  }
 
-async function copyForward() {
-  const ym = bud.month, toDec = 12 - +ym.slice(5);
-  const opts = [];
-  if (toDec > 0) opts.push({ key: String(toDec), label: `Hasta diciembre (${toDec} mes${toDec > 1 ? "es" : ""})` });
-  opts.push({ key: "12", label: "Los próximos 12 meses" });
-  const k = await sheet(`Copiar ${monthLong(ym)} a los meses siguientes (sustituye lo que haya)`, opts);
-  if (!k) return;
-  const src = {}; (await monthBudgets(ym)).forEach((b) => { const v = budBase(b); if (v != null) src[b.categoryId] = v; });
-  const periods = Array.from({ length: +k }, (_, i) => shiftMonth(ym, i + 1));
-  const undo = await setMonthBudgets(periods, () => src);
-  toast(`Copiado a ${periods.length} mes${periods.length > 1 ? "es" : ""}`, { label: "Deshacer", fn: async () => { await undo(); render(); } });
+  async function remove() {
+    const it = existing;
+    let scope = "all";
+    if (it.repeat !== "once" && activeIn(it, ym) && (it.start < ym || !it.end || it.end > ym)) {
+      scope = await sheet(`Quitar "${it.name}"`, [
+        { key: "only", label: `Solo en ${shortYM(ym)}` },
+        { key: "from", label: `Desde ${shortYM(ym)} en adelante` },
+        { key: "all", label: "En todos los meses", danger: true },
+      ]);
+      if (!scope) return;
+    }
+    d.close();
+    if (scope === "all" || (scope === "from" && it.start >= ym)) return commitPlan(`Partida quitada: ${it.name}`, [{ id: it.id, before: it, after: null }]);
+    const upd = scope === "from" ? { ...it, end: shiftMonth(ym, -1) } : { ...it, skip: [...(it.skip || []), ym] };
+    return commitPlan(`Partida quitada: ${it.name}`, [{ id: it.id, before: it, after: upd }]);
+  }
+
+  await loadRefs();
+  draw();
+  d.showModal(); d.scrollTop = 0;
+  if (isNew && f.categoryId) $("#i-amt", d).focus();
 }
 
 function bindPresupuesto() {
   $("#bprev").onclick = () => { bud.month = shiftMonth(bud.month, -1); render(); };
   $("#bnext").onclick = () => { bud.month = shiftMonth(bud.month, 1); render(); };
   $("#bnow") && ($("#bnow").onclick = () => { bud.month = todayISO().slice(0, 7); render(); });
+  $("#bundo").onclick = undoPlan;
+  $("#bredo").onclick = redoPlan;
   $$("[data-btype]").forEach((b) => (b.onclick = () => { bud.type = b.dataset.btype; render(); }));
-  $$("[data-bcat]").forEach((b) => (b.onclick = () => openBudgetForm(b.dataset.bcat)));
-  $$("[data-fill]").forEach((b) => (b.onclick = () => fillMonth(b.dataset.fill)));
-  $$("[data-fillmore]").forEach((b) => (b.onclick = fillMenu));
-  $("[data-copyfwd]") && ($("[data-copyfwd]").onclick = copyForward);
-  $("[data-budclear]") && ($("[data-budclear]").onclick = async () => {
-    if (!(await confirmBox(`¿Borrar el presupuesto de ${monthLong(bud.month)}?`, "Borrar", true))) return;
-    const undo = await setMonthBudgets([bud.month], () => ({}));
-    render();
-    toast("Presupuesto borrado", { label: "Deshacer", fn: async () => { await undo(); render(); } });
-  });
+  $$("[data-additem]").forEach((b) => (b.onclick = () => openItemForm(null, b.dataset.additem || null)));
+  $$("[data-item]").forEach((b) => (b.onclick = async () => openItemForm(await DB.get("budgets", b.dataset.item))));
+  $$("[data-gomonth]").forEach((b) => (b.onclick = () => { bud.month = b.dataset.gomonth; render(); scrollTo(0, 0); }));
 }
 
 /* ---------- importar de Money Lover ---------- */
