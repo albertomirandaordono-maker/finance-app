@@ -332,3 +332,20 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .plan12 .cmp-row{grid-template-columns:minmax(0,1fr) 72px 72px 72px}
 .prow{width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:inherit}
 .prow:last-child{border-bottom:0}
+
+/* evaluación */
+.evcard{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;color:var(--ink);font:inherit}
+.evcard.sel{border-color:color-mix(in srgb,var(--acc) 55%,var(--line))}
+.ev-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ev-head .mute{font-size:13px}
+.evst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;white-space:nowrap}
+.evst i{width:9px;height:9px;border-radius:50%;background:currentColor}
+.evst.ok{color:var(--good)}.evst.ahead{color:var(--warn)}.evst.over{color:var(--bad)}.evst.none{color:var(--mute)}
+.ev-nums b{font-size:22px;letter-spacing:-.01em}
+.ev-nums .mute{font-size:13px}
+.ev-foot{font-size:13px;color:var(--mute);margin-top:4px}
+.evseg{margin:14px 0 4px}
+.evinc{margin:0}
+.evinc b{font-size:19px}
+.sub.small{font-size:13px;margin:-4px 0 8px}
+#evchart .ln.s-prev{stroke-dasharray:5 4}

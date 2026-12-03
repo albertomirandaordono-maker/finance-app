@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso5.1";
+const APP_VERSION = "1.0.0-paso6";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -154,10 +154,7 @@ const VIEWS = {
   entrada: viewEntrada,
   analisis: viewAnalisis,
   presupuesto: () => viewPresupuesto(),
-  evaluacion: () => comingSoon(6, "Evaluación", "¿Vas bien este mes?", [
-    "On track / off track según el ritmo del mes", "Categorías con mayor desviación",
-    "Gastos e ingresos inesperados",
-  ]),
+  evaluacion: () => viewEvaluacion(),
   ajustes: viewSettings,
   categorias: viewCategories,
 };
@@ -1071,9 +1068,10 @@ function bindAnalisis() {
 // The plan is a list of line items ("partidas") kept in the "budgets" store:
 //   { id: "item:…", kind: "item", type, categoryId, subId|null, name, amount, currency,
 //     repeat: "monthly"|"months"|"once", months: [1..12], start: "YYYY-MM", end: "YYYY-MM"|null,
-//     skip: ["YYYY-MM"], fixed: bool, createdAt }
+//     skip: ["YYYY-MM"], payDay: 1–31|null, createdAt }
 // A category's budget for a month is the sum of its items active that month.
-// fixed = paid in one go (rent, taxes, salary); variable = spent little by little (food), so by
+// payDay = paid in one go on that day of the month (rent on the 1st, taxes on the 6th); null = spread
+// evenly over the days of the month (food). Expected spending at any date follows from that. Previously:
 // day 10 of a 30-day month a third of it is expected to be gone.
 let bud = { month: todayISO().slice(0, 7), type: "expense" };
 const budHist = { undo: [], redo: [] };
@@ -1082,8 +1080,19 @@ const MONTHS_SHORT = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "s
 const shortYM = (ym) => `${MONTHS_SHORT[+ym.slice(5) - 1]} ${ym.slice(0, 4)}`;
 const capFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
+// Default pay day: rent and Leo's nursery on the 1st, taxes on the 6th, everything else day by day.
+function defaultPayDay(catId, subId) {
+  if (subId === "exp:vivienda/alquiler" || subId === "exp:educacion/leo-guarderia") return 1;
+  if (catId === "exp:impuestos") return 6;
+  return null;
+}
 async function loadItems() {
   const all = await DB.all("budgets");
+  const toMigrate = all.filter((b) => b.kind === "item" && !("payDay" in b));
+  if (toMigrate.length) {
+    toMigrate.forEach((b) => { b.payDay = defaultPayDay(b.categoryId, b.subId); delete b.fixed; });
+    await DB.putMany("budgets", toMigrate);
+  }
   // The first version stored one total per month and category; those were only averages, so they go.
   const old = all.filter((b) => b.kind !== "item");
   if (old.length) await DB.delMany("budgets", old.map((b) => b.id));
@@ -1109,13 +1118,14 @@ function planOf(items, ym, type) {
   items.filter((it) => (!type || it.type === type) && activeIn(it, ym)).forEach((it) => {
     const v = itemBase(it, ym); if (v == null) return;
     const c = (out[it.categoryId] ||= { P: 0, F: 0, V: 0, items: [] });
-    c.P += v; c[it.fixed ? "F" : "V"] += v; c.items.push({ it, v });
+    c.P += v; c[it.payDay ? "F" : "V"] += v; c.items.push({ it, v });
   });
   return out;
 }
 // Actual amounts per month, by category and by subcategory, in the base currency.
+// Movements dated after today (planned in advance) are left out: they have not happened yet.
 async function actualsByMonth(fromYM, toYM) {
-  const list = await DB.range("transactions", "date", `${fromYM}-01`, `${toYM}-31`);
+  const list = await DB.range("transactions", "date", `${fromYM}-01`, [`${toYM}-31`, todayISO()].sort()[0]);
   const out = {};
   list.forEach((t) => {
     const v = toBase(t); if (v == null) return;
@@ -1164,10 +1174,17 @@ async function redoPlan() {
   toast(`Rehecho: ${op.label.toLowerCase()}`);
 }
 
-// Where a category stands: expected by today = fixed items in full + variable ones at the month's pace.
-function standing(P, F, V, A, when, pace) {
+// Expected by day `day` of month `ym` for an item worth v that month.
+function itemExpected(it, v, ym, day) {
+  const n = daysIn(ym);
+  if (it.payDay) return day >= Math.min(it.payDay, n) ? v : 0;
+  return (v * Math.min(day, n)) / n;
+}
+const planExpected = (p, ym, day) => (p ? p.items.reduce((a, { it, v }) => a + itemExpected(it, v, ym, day), 0) : 0);
+// Where a category stands: expected by today = items already due in full + day-by-day ones pro rata.
+function standing(P, Eraw, A, when) {
   if (when === "future") return { E: 0, st: "future" };
-  const E = when === "past" ? P : F + V * pace;
+  const E = when === "past" ? P : Eraw;
   if (P > 0 && A > P + 0.5) return { E, st: "over" };
   if (when === "now" && A > E * 1.05 + 1) return { E, st: "ahead" };
   return { E, st: "ok" };
@@ -1190,6 +1207,7 @@ async function viewPresupuesto() {
   const isType = (id) => id.startsWith(TYPE_PREFIX[type] + ":");
   const sum = (o, f) => Object.entries(o).filter(([id]) => isType(id)).reduce((a, [, v]) => a + f(v), 0);
   const P = sum(plan, (c) => c.P), F = sum(plan, (c) => c.F), V = sum(plan, (c) => c.V), A = sum(act.cat, (v) => v);
+  const Etot = sum(plan, (c) => planExpected(c, ym, D));
   const totP = (t) => Object.entries(planAll).filter(([id]) => id.startsWith(TYPE_PREFIX[t] + ":")).reduce((a, [, c]) => a + c.P, 0);
   const savP = totP("income") - totP("expense");
 
@@ -1214,14 +1232,14 @@ async function viewPresupuesto() {
       </div></section>`;
   }
 
-  const sAll = standing(P, F, V, A, when, pace);
+  const sAll = standing(P, Etot, A, when);
   const verb = type === "expense" ? "Gastado" : "Ingresado";
   const left = P - A, daysLeft = when === "now" ? daysIn(ym) - D : 0;
   let msg;
-  if (when === "future") msg = `Mes futuro: planificados ${fmtMoney(P, B)} (${fmtMoney(F, B)} fijos y ${fmtMoney(V, B)} variables).`;
+  if (when === "future") msg = `Mes futuro: planificados ${fmtMoney(P, B)} (${fmtMoney(F, B)} en pagos con fecha y ${fmtMoney(V, B)} repartidos día a día).`;
   else if (type === "expense") {
     msg = sAll.st === "over" ? `Te has pasado ${fmtMoney(-left, B)} del total planificado.`
-      : when === "now" ? `A estas alturas lo esperado eran unos <b>${fmtMoney(sAll.E, B)}</b> (fijos completos y variables al ritmo del mes). Quedan ${fmtMoney(left, B)} para ${daysLeft} día${daysLeft === 1 ? "" : "s"}.`
+      : when === "now" ? `A estas alturas lo esperado eran unos <b>${fmtMoney(sAll.E, B)}</b> (pagos ya vencidos y el resto repartido por días). Quedan ${fmtMoney(left, B)} para ${daysLeft} día${daysLeft === 1 ? "" : "s"}.`
         : `Te sobraron ${fmtMoney(left, B)}.`;
   } else msg = left > 0 ? `Faltan ${fmtMoney(left, B)} por ingresar.` : `Has ingresado ${fmtMoney(-left, B)} más de lo planificado.`;
   const pill = (st, t) => (st && st !== "future" ? `<span class="stpill ${t === "income" && st !== "ok" ? "ok" : st}">${t === "income" ? (st === "ok" ? "En línea" : "Por encima") : ST_LABEL[st]}</span>` : "");
@@ -1242,7 +1260,7 @@ async function viewPresupuesto() {
   const unplanned = parents(type).filter((c) => !plan[c.id] && (act.cat[c.id] || 0) > 0).sort((a, b) => act.cat[b.id] - act.cat[a.id]);
   const catCard = (c) => {
     const p = plan[c.id] || { P: 0, F: 0, V: 0, items: [] }, a = act.cat[c.id] || 0;
-    const s = standing(p.P, p.F, p.V, a, when, pace);
+    const s = standing(p.P, planExpected(p, ym, D), a, when);
     const d = p.P - a;
     const note = when === "future" ? `${p.items.length} partida${p.items.length === 1 ? "" : "s"}`
       : type === "expense" ? (d >= 0 ? `Quedan ${money0(d)}` : `${money0(-d)} de más`) : d > 0 ? `Faltan ${money0(d)}` : "Cumplido";
@@ -1256,7 +1274,7 @@ async function viewPresupuesto() {
         </span>
       </div>
       ${p.items.sort((x, y) => y.v - x.v).map(({ it, v }) => `<button class="bitem" data-item="${esc(it.id)}">
-        <span class="bi-name"><b>${esc(it.name)}</b><span class="mute">${esc(repeatLabel(it))} · ${it.fixed ? "fijo" : "variable"}${it.currency !== B ? ` · ${esc(fmtMoney(it.amount, it.currency))}` : ""}</span></span>
+        <span class="bi-name"><b>${esc(it.name)}</b><span class="mute">${esc(repeatLabel(it))} · ${it.payDay ? `el día ${it.payDay}` : "día a día"}${it.currency !== B ? ` · ${esc(fmtMoney(it.amount, it.currency))}` : ""}</span></span>
         <span class="bi-amt">${money0(v)}</span></button>`).join("")}
       <button class="linkbtn small" data-additem="${esc(c.id)}">+ Añadir partida</button>
     </div>`;
@@ -1296,15 +1314,14 @@ async function openItemForm(existing, catId) {
   const preCat = catId ? CATS.find((c) => c.id === catId) : null;
   const f = existing ? { ...existing, months: [...(existing.months || [])], amountStr: String(existing.amount).replace(".", ",") } : {
     type: preCat?.type || bud.type, categoryId: preCat?.id || null, subId: null, name: "", amountStr: "",
-    currency: B, repeat: "monthly", months: [+ym.slice(5)], start: ym, end: null, fixed: null,
+    currency: B, repeat: "monthly", months: [+ym.slice(5)], start: ym, end: null, payDay: null,
   };
-  const defFixed = () => f.type === "income" || f.repeat !== "monthly" || ["exp:vivienda", "exp:impuestos", "exp:educacion"].includes(f.categoryId);
-  let fixedTouched = !isNew, error = "", refs = [];
+  let dayTouched = !isNew, error = "", refs = [];
   const d = $("#form");
   const loadRefs = async () => { refs = f.categoryId ? await budgetRefs(ym, f.categoryId, f.subId) : []; };
 
   function draw() {
-    if (!fixedTouched) f.fixed = defFixed();
+    if (!dayTouched) f.payDay = defaultPayDay(f.categoryId, f.subId);
     const cats = parents(f.type), subs = f.categoryId ? children(f.categoryId) : [];
     const curs = S.currencies.includes(f.currency) ? S.currencies : [...S.currencies, f.currency];
     const subName = f.subId && CATS.find((c) => c.id === f.subId)?.name;
@@ -1336,15 +1353,17 @@ async function openItemForm(existing, catId) {
         <label>${f.repeat === "once" ? "Mes" : "Desde"}<input type="month" class="field" id="i-start" value="${esc(f.start)}"></label>
         ${f.repeat === "once" ? "" : `<label>Hasta (opcional)<input type="month" class="field" id="i-end" value="${esc(f.end || "")}"></label>`}
       </div>
-      <p class="lbl">Tipo</p>
+      <p class="lbl">Cómo se ${f.type === "income" ? "cobra" : "paga"} en el mes</p>
       <div class="seg">
-        <button type="button" data-ffix="0" aria-selected="${!f.fixed}">Variable<small>se va ${f.type === "income" ? "cobrando" : "gastando"} poco a poco</small></button>
-        <button type="button" data-ffix="1" aria-selected="${!!f.fixed}">Fijo<small>un pago en el mes</small></button>
+        <button type="button" data-ffix="0" aria-selected="${!f.payDay}">Día a día<small>repartido por igual</small></button>
+        <button type="button" data-ffix="1" aria-selected="${!!f.payDay}">Un pago<small>en un día concreto</small></button>
       </div>
+      ${f.payDay ? `<label class="payday">Día del mes <input type="number" class="field" id="i-day" min="1" max="31" inputmode="numeric" value="${f.payDay}"></label>` : ""}
       ${error ? `<p class="err">${esc(error)}</p>` : ""}
       ${isNew ? "" : `<button type="button" class="btn danger full" data-act="del">Quitar partida</button>`}
     </div>`;
-    const keep = () => { f.name = $("#i-name", d).value; f.amountStr = $("#i-amt", d).value; f.start = $("#i-start", d).value || f.start; const e = $("#i-end", d); if (e) f.end = e.value || null; };
+    const keep = () => { f.name = $("#i-name", d).value; f.amountStr = $("#i-amt", d).value; f.start = $("#i-start", d).value || f.start; const e = $("#i-end", d); if (e) f.end = e.value || null;
+      const dd = $("#i-day", d); if (dd) { const n = parseInt(dd.value, 10); f.payDay = n >= 1 && n <= 31 ? n : f.payDay; dayTouched = true; } };
     const on = (sel, fn) => $$(sel, d).forEach((b) => (b.onclick = async () => { keep(); await fn(b); draw(); }));
     on("[data-ftype]", async (b) => { if (f.type !== b.dataset.ftype) { f.type = b.dataset.ftype; f.categoryId = null; f.subId = null; refs = []; } });
     on("[data-fcat]", async (b) => { f.categoryId = b.dataset.fcat; f.subId = null; await loadRefs(); });
@@ -1353,7 +1372,7 @@ async function openItemForm(existing, catId) {
     on("[data-pick]", async (b) => { f.amountStr = b.dataset.pick.replace(".", ","); });
     on("[data-frep]", async (b) => { f.repeat = b.dataset.frep; if (f.repeat === "months" && !f.months.length) f.months = [+f.start.slice(5)]; });
     on("[data-fmonth]", async (b) => { const m = +b.dataset.fmonth; f.months = f.months.includes(m) ? f.months.filter((x) => x !== m) : [...f.months, m]; });
-    on("[data-ffix]", async (b) => { f.fixed = b.dataset.ffix === "1"; fixedTouched = true; });
+    on("[data-ffix]", async (b) => { f.payDay = b.dataset.ffix === "1" ? f.payDay || defaultPayDay(f.categoryId, f.subId) || 1 : null; dayTouched = true; });
     $("[data-act=cancel]", d).onclick = () => d.close();
     $("[data-act=save]", d).onclick = () => { keep(); save(); };
     $("[data-act=del]", d) && ($("[data-act=del]", d).onclick = remove);
@@ -1371,7 +1390,7 @@ async function openItemForm(existing, catId) {
       id: existing?.id || "item:" + uid(), kind: "item", type: f.type, categoryId: f.categoryId, subId: f.subId || null,
       name: f.name.trim() || sub?.name || catName(f.categoryId), amount: Math.round(amount * 100) / 100, currency: f.currency,
       repeat: f.repeat, months: f.repeat === "months" ? f.months.slice().sort((a, b) => a - b) : [],
-      start: f.start, end: f.repeat === "once" ? f.start : f.end || null, skip: existing?.skip || [], fixed: !!f.fixed,
+      start: f.start, end: f.repeat === "once" ? f.start : f.end || null, skip: existing?.skip || [], payDay: f.payDay || null,
       createdAt: existing?.createdAt || Date.now(),
     };
     if (isNew) { d.close(); return commitPlan(`Partida añadida: ${rec.name}`, [{ id: rec.id, before: null, after: rec }]); }
@@ -1427,6 +1446,152 @@ function bindPresupuesto() {
   $$("[data-additem]").forEach((b) => (b.onclick = () => openItemForm(null, b.dataset.additem || null)));
   $$("[data-item]").forEach((b) => (b.onclick = async () => openItemForm(await DB.get("budgets", b.dataset.item))));
   $$("[data-gomonth]").forEach((b) => (b.onclick = () => { bud.month = b.dataset.gomonth; render(); scrollTo(0, 0); }));
+}
+
+/* ---------- evaluación ---------- */
+// Spending to date against what the plan expected by today, for this week, month and year.
+// Expected follows each item's pay day (in full from that day) or is spread evenly by day.
+let evp = "month";
+const WEEKDAYS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
+
+// Expected amount between two dates (inclusive) of one type, total and per category.
+// Only months that have at least one item of that type count as "covered".
+function expectedRange(items, from, to, type) {
+  const out = { total: 0, byCat: {}, covered: [] };
+  for (let ym = from.slice(0, 7); ym <= to.slice(0, 7); ym = shiftMonth(ym, 1)) {
+    const plan = planOf(items, ym, type);
+    if (!Object.keys(plan).length) continue;
+    out.covered.push(ym);
+    const d0 = ym === from.slice(0, 7) ? +from.slice(8) : 1, d1 = ym === to.slice(0, 7) ? +to.slice(8) : daysIn(ym);
+    Object.entries(plan).forEach(([cat, p]) => {
+      const v = p.items.reduce((a, { it, v }) => a + itemExpected(it, v, ym, d1) - itemExpected(it, v, ym, d0 - 1), 0);
+      out.byCat[cat] = (out.byCat[cat] || 0) + v; out.total += v;
+    });
+  }
+  return out;
+}
+
+async function viewEvaluacion() {
+  const B = S.baseCurrency, today = todayISO(), Y = today.slice(0, 4), cm = today.slice(0, 7);
+  const items = await loadItems();
+  if (!items.some((it) => it.type === "expense")) {
+    return `<section class="view wrap"><h2>Evaluación</h2><p class="sub">¿Vas bien esta semana, este mes y este año?</p>
+      <div class="card empty"><p><b>Primero, un presupuesto.</b></p>
+      <p class="mute">La evaluación compara lo que gastas con lo que planificaste. Añade tus partidas en Presupuesto (alquiler, comida, impuestos…) y vuelve aquí.</p>
+      <a class="btn primary full" href="#presupuesto">Ir a Presupuesto</a></div></section>`;
+  }
+  const weekStart = mondayOf(today), weekEnd = addDaysISO(weekStart, 6);
+  const PERIODS = {
+    week: { title: "Esta semana", from: weekStart, end: weekEnd, label: `${dayShort(weekStart)} – ${dayShort(weekEnd)}` },
+    month: { title: "Este mes", from: `${cm}-01`, end: `${cm}-${pad(daysIn(cm))}`, label: capFirst(monthLong(cm)) },
+    year: { title: "Este año", from: `${Y}-01-01`, end: `${Y}-12-31`, label: Y },
+  };
+  const all = await DB.range("transactions", "date", `${Y}-01-01`, `${Y}-12-31`);
+  const weekTx = weekStart < `${Y}-01-01` ? await DB.range("transactions", "date", weekStart, `${Y}-12-31`) : all;
+
+  // Figures for each period.
+  const calc = (key) => {
+    const per = PERIODS[key];
+    const full = expectedRange(items, per.from, per.end, "expense");
+    const toDate = expectedRange(items, per.from, today, "expense");
+    // Actual spending only in covered months, so a year with a plan from December is judged on December.
+    const cov = new Set(full.covered);
+    const txs = (key === "week" ? weekTx : all).filter((t) => t.date >= per.from && t.date <= today && cov.has(t.date.slice(0, 7)));
+    const { rows } = convertAll(txs);
+    const exp = rows.filter((r) => r.t.type === "expense"), inc = rows.filter((r) => r.t.type === "income");
+    const A = exp.reduce((a, r) => a + r.v, 0);
+    const byCat = {}; exp.forEach((r) => (byCat[r.t.categoryId] = (byCat[r.t.categoryId] || 0) + r.v));
+    const E = toDate.total, P = full.total, forecast = A + (P - E);
+    const st = !cov.size ? "none" : P > 0 && A > P + 0.5 ? "over" : A > E * 1.03 + 1 ? "ahead" : "ok";
+    return { ...per, key, A, E, P, forecast, st, byCat, expByCat: toDate.byCat, exp, inc, covered: full.covered,
+      incFull: expectedRange(items, per.from, per.end, "income"), incToDate: expectedRange(items, per.from, today, "income") };
+  };
+  const R = { week: calc("week"), month: calc("month"), year: calc("year") };
+
+  const ST = {
+    ok: ["Vas bien", "ok"], ahead: ["Vas por encima", "ahead"], over: ["Te has pasado", "over"], none: ["Sin presupuesto", "none"],
+  };
+  const card = (r) => {
+    const [word, cls] = ST[r.st];
+    const diff = r.A - r.E;
+    const partial = r.key === "year" && r.covered.length && r.covered.length < 12;
+    return `<button class="card evcard ${evp === r.key ? "sel" : ""}" data-evp="${r.key}">
+      <span class="ev-head"><span><b>${r.title}</b><span class="mute"> · ${esc(r.label)}</span></span><span class="evst ${cls}"><i></i>${word}</span></span>
+      ${r.st === "none" ? `<span class="mute small">No hay partidas de gasto en este periodo.</span>` : `
+      <span class="ev-nums"><b>${money0(r.A)}</b><span class="mute"> gastado · previsto a hoy ${money0(r.E)}</span></span>
+      ${budBar(r.A, r.P, "expense", r.P > 0 ? r.E / r.P : null)}
+      <span class="ev-foot">${Math.abs(diff) < 1 ? "Justo en lo previsto" : diff < 0 ? `<span class="pos">${money0(-diff)} por debajo</span> de lo previsto` : `<span class="bad">${money0(diff)} por encima</span> de lo previsto`}
+        · al cierre: ${money0(r.forecast)} de ${money0(r.P)}${partial ? ` <span class="mute">(solo ${r.covered.length === 1 ? capFirst(shortYM(r.covered[0])) : `${r.covered.length} meses con presupuesto`})</span>` : ""}</span>`}
+    </button>`;
+  };
+
+  const r = R[evp];
+  let detail = "";
+  if (r.st !== "none") {
+    // Cumulative actual vs expected, day by day.
+    const days = []; for (let d = r.from; d <= r.end; d = addDaysISO(d, 1)) days.push(d);
+    const cov = new Set(r.covered);
+    const perDayA = {}; r.exp.forEach((x) => (perDayA[x.t.date] = (perDayA[x.t.date] || 0) + x.v));
+    let a = 0;
+    const real = days.map((d) => (d > today || !cov.has(d.slice(0, 7)) ? null : (a += perDayA[d] || 0)));
+    const startIdx = days.findIndex((d) => cov.has(d.slice(0, 7)));
+    let e = 0;
+    const plan = days.map((d, i) => {
+      if (!cov.has(d.slice(0, 7))) return null;
+      e += expectedRange(items, d, d, "expense").total;
+      return i >= startIdx ? e : null;
+    });
+    const monthStarts = days.map((d, i) => (d.slice(8) === "01" ? i : -1)).filter((i) => i >= 0);
+    const labelAt = evp === "week" ? (i) => WEEKDAYS[i]
+      : evp === "month" ? (i) => ([0, 4, 9, 14, 19, 24, 29].includes(i) ? String(i + 1) : "")
+        : (i) => { const k = monthStarts.indexOf(i); return k >= 0 && k % 2 === 0 ? MONTHS_SHORT[k] : ""; };
+    const chart = lineChart("evchart", {
+      n: days.length, series: [{ key: "expense", name: "Gastado (acumulado)", values: real }, { key: "prev", name: "Previsto", values: plan }],
+      labelAt, tipTitle: (i) => parseISO(days[i]).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" }),
+    });
+
+    // Deviations by category, to date.
+    const ids = [...new Set([...Object.keys(r.byCat), ...Object.keys(r.expByCat)])]
+      .map((id) => ({ id, a: r.byCat[id] || 0, e: r.expByCat[id] || 0 }))
+      .filter((x) => x.a > 0.5 || x.e > 0.5)
+      .sort((x, y) => Math.abs(y.a - y.e) - Math.abs(x.a - x.e));
+    const devs = `<div class="cmp evdev"><div class="cmp-row cmp-head"><span>Categoría</span><span>Real</span><span>Previsto</span><span>Dif.</span></div>
+      ${ids.map((x) => { const d = x.a - x.e; return `<div class="cmp-row"><span class="cmp-name">${CAT_ICONS(x.id)}<span>${esc(catName(x.id))}</span></span>
+        <span>${fmtCompact(x.a)}</span><span class="mute">${fmtCompact(x.e)}</span>
+        <span class="delta ${Math.abs(d) < 1 ? "" : d > 0 ? "bad" : "good"}">${Math.abs(d) < 1 ? "=" : (d > 0 ? "+" : "−") + fmtCompact(Math.abs(d))}</span></div>`; }).join("")}</div>`;
+
+    // Unexpected: movements in categories with nothing planned in their month.
+    const plannedIn = (t) => Object.keys(planOf(items, t.date.slice(0, 7), t.type)).includes(t.categoryId);
+    const unexpE = r.exp.filter((x) => !plannedIn(x.t)).sort((p, q) => q.v - p.v);
+    const unexpI = r.inc.filter((x) => !plannedIn(x.t)).sort((p, q) => q.v - p.v);
+    const sumV = (l) => l.reduce((a2, x) => a2 + x.v, 0);
+    const incA = sumV(r.inc), incE = r.incToDate.total, incP = r.incFull.total;
+    const list = (l) => `<div class="card list">${l.slice(0, 8).map((x) => txRow(x.t)).join("")}</div>${l.length > 8 ? `<p class="hint">y ${l.length - 8} más.</p>` : ""}`;
+
+    detail = `<h3>${r.title}: gastado frente a lo previsto</h3>
+      <div class="card">${chart}
+        <p class="hint">Lo previsto cuenta los pagos con fecha en su día (alquiler y guardería el 1, impuestos el 6…) y reparte el resto por igual entre los días del mes.</p></div>
+      <h3>Desviaciones por categoría (hasta hoy)</h3>
+      <div class="card">${ids.length ? devs : `<p class="mute">Nada que comparar todavía.</p>`}</div>
+      <h3>Gastos inesperados</h3>
+      ${unexpE.length ? `<p class="sub small">${fmtMoney(sumV(unexpE), B)} en categorías sin nada planificado.</p>${list(unexpE)}` : `<div class="card"><p class="mute">Ninguno: todo lo gastado estaba en el presupuesto.</p></div>`}
+      <h3>Ingresos</h3>
+      <div class="card"><p class="evinc"><b>${money0(incA)}</b> <span class="mute">ingresado · previsto a hoy ${money0(incE)} · total del periodo ${money0(incP)}</span></p>
+        ${unexpI.length ? `<p class="lbl">Ingresos inesperados (${money0(sumV(unexpI))})</p>` : ""}</div>
+      ${unexpI.length ? list(unexpI) : ""}`;
+  }
+
+  return `<section class="view wrap"><h2>Evaluación</h2>
+    <p class="sub">Gastos frente a tu presupuesto · hoy ${parseISO(today).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" })}</p>
+    ${card(R.week)}${card(R.month)}${card(R.year)}
+    <div class="seg three evseg" role="tablist">${["week", "month", "year"].map((k) => `<button role="tab" data-evp="${k}" aria-selected="${evp === k}">${{ week: "Semana", month: "Mes", year: "Año" }[k]}</button>`).join("")}</div>
+    ${detail}</section>`;
+}
+
+function bindEvaluacion() {
+  $$("[data-evp]").forEach((b) => (b.onclick = () => { evp = b.dataset.evp; render(); }));
+  $$("[data-tx]").forEach((b) => (b.onclick = async () => openTxForm(await DB.get("transactions", b.dataset.tx))));
+  bindCharts();
 }
 
 /* ---------- importar de Money Lover ---------- */
@@ -1506,7 +1671,7 @@ async function openMlImport(file) {
 }
 
 /* ---------- router ---------- */
-const BINDERS = { presupuesto: bindPresupuesto, analisis: bindAnalisis, entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
+const BINDERS = { evaluacion: bindEvaluacion, presupuesto: bindPresupuesto, analisis: bindAnalisis, entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
 function route() { const r = location.hash.slice(1); return VIEWS[r] ? r : "entrada"; }
 
 async function render() {

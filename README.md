@@ -31,7 +31,7 @@ Los importes se guardan siempre en su moneda original. La conversión a la moned
 - [x] **Paso 4**: Análisis: desglose por categoría, serie temporal, ingresos vs gastos
 - [x] **Extra**: importador de Money Lover (Ajustes → Importar de Money Lover)
 - [x] **Paso 5**: Presupuesto por partidas (bottom-up): cada partida con su importe, cuándo se repite y si es fija o variable; seguimiento al ritmo del mes; deshacer y rehacer; plan de 12 meses
-- [ ] **Paso 6**: Evaluación: on/off track, mayores desviaciones, gastos e ingresos inesperados
+- [x] **Paso 6**: Evaluación: semana, mes y año frente a lo previsto (pagos en su día, resto repartido por días), desviaciones por categoría, gastos e ingresos inesperados
 - [ ] **Paso 7**: Exportar e importar CSV
 
 **v2.0:** patrimonio neto, inversiones y benchmark contra índices.
