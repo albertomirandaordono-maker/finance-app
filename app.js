@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.2";
+const APP_VERSION = "1.0.0-paso6.3";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -430,7 +430,12 @@ async function viewEntrada() {
       <button class="btn primary big" data-new="expense">− Gasto</button>
       <button class="btn big inc" data-new="income">+ Ingreso</button>
     </div>
-    ${tx.length ? `<div class="card totals">
+    <div class="searchbox">
+      <svg class="sicon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" class="field" placeholder="Buscar en todos los movimientos" autocomplete="off" enterkeyhint="search" value="${esc(searchQ)}">
+      <button class="sclear" id="qclear" aria-label="Borrar búsqueda" ${searchQ ? "" : "hidden"}>×</button>
+    </div>
+    <div id="entbody">${searchQ ? await searchResults(searchQ) : `${tx.length ? `<div class="card totals">
       <div class="tgrid">
         <div><span class="tl">Gastos</span><b>${fmtMoney(tot.expense, B).replace(" " + B, "")}</b></div>
         <div><span class="tl">Ingresos</span><b class="pos">${fmtMoney(tot.income, B).replace(" " + B, "")}</b></div>
@@ -441,15 +446,20 @@ async function viewEntrada() {
     </div>
     ${days.map((d) => `<h3>${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
       <div class="card list">${d.items.map((t) => txRow(t)).join("")}</div>`).join("")}`
-    : `<div class="card empty"><p><b>Sin movimientos en ${monthLabel(parseISO(month + "-01"))}.</b></p><p class="mute">Apunta tu primer gasto o ingreso con los botones de arriba.</p></div>`}
+    : `<div class="card empty"><p><b>Sin movimientos en ${monthLabel(parseISO(month + "-01"))}.</b></p><p class="mute">Apunta tu primer gasto o ingreso con los botones de arriba.</p></div>`}`}</div>
   </section>`;
 }
 
 // One movement as a tappable row (used in Entrada and in Análisis drill-downs).
+// Soft colour per parent category (classes in app.css); custom categories fall back to grey.
+const TINTED = new Set(["exp:vivienda", "exp:consumibles", "exp:f-b", "exp:transporte", "exp:salud", "exp:discrecionales", "exp:ocio",
+  "exp:viajes", "exp:educacion", "exp:impuestos", "exp:regalos", "exp:otros", "inc:salario", "inc:alquiler", "inc:ingresos-financieros", "inc:otros"]);
+const tintClass = (id) => "tint " + (TINTED.has(id) ? "t-" + id.replace(":", "-") : "t-none");
+
 function txRow(t, extra = "") {
   const B = S.baseCurrency;
   return `<button class="txrow" data-tx="${esc(t.id)}">
-    <span class="txic">${CAT_ICONS(t.categoryId)}</span>
+    <span class="txic ${tintClass(t.categoryId)}">${CAT_ICONS(t.categoryId)}</span>
     <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
       <span class="mute">${esc([extra, t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
     <span class="amtcol"><span class="amt ${t.type === "income" ? "pos" : ""}">${fmtMoney(t.type === "income" ? t.amount : -t.amount, t.currency, t.type === "income")}</span>
@@ -457,7 +467,62 @@ function txRow(t, extra = "") {
   </button>`;
 }
 
+/* search: every word must appear in the note, category, subcategory, amount, currency or date */
+let searchQ = "";
+const norm = (x) => String(x).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function haystack(t) {
+  const n = Number(t.amount);
+  return norm([t.note, catName(t.categoryId), t.subId ? catName(t.subId) : "", t.currency,
+    t.type === "income" ? "ingreso" : "gasto", n.toFixed(2), n.toFixed(2).replace(".", ","),
+    fmtMoney(n, t.currency), String(Math.round(n)), t.date,
+    parseISO(t.date).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" })].join(" | "));
+}
+async function searchResults(q) {
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  const B = S.baseCurrency;
+  // A number is an amount: "25" finds 25,00 to 25,99, "25,50" exactly 25,50; 4-digit numbers also match the year.
+  const test = (w) => {
+    if (!/^\d+([.,]\d{1,2})?$/.test(w)) return (t, h) => h.includes(w);
+    const n = parseFloat(w.replace(",", ".")), exact = /[.,]/.test(w);
+    return (t, h) => (exact ? Math.abs(t.amount - n) < 0.005 : Math.trunc(t.amount) === n) || (w.length === 4 && t.date.startsWith(w));
+  };
+  const tests = words.map(test);
+  const hits = (await DB.all("transactions")).filter((t) => { const h = haystack(t); return tests.every((f) => f(t, h)); })
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+  if (!hits.length) return `<div class="card empty"><p><b>Nada encontrado</b> para "${esc(q)}".</p><p class="mute">Busca por nota, categoría, importe (p. ej. 25,50) o fecha (p. ej. marzo 2025).</p></div>`;
+  const tot = { expense: 0, income: 0 }; let missing = 0;
+  hits.forEach((t) => { const v = toBase(t); if (v == null) missing++; else tot[t.type] += v; });
+  const shown = hits.slice(0, 200);
+  const days = [];
+  shown.forEach((t) => { const last = days[days.length - 1]; if (last && last.date === t.date) last.items.push(t); else days.push({ date: t.date, items: [t] }); });
+  return `<div class="card totals">
+      <p class="sres"><b>${hits.length.toLocaleString("es-ES")} movimiento${hits.length === 1 ? "" : "s"}</b>${tot.expense ? ` · gastos ${fmtMoney(tot.expense, B)}` : ""}${tot.income ? ` · ingresos ${fmtMoney(tot.income, B)}` : ""}</p>
+      ${missing ? `<p class="hint warn">${missing} sin tipo de cambio, fuera del total.</p>` : ""}
+    </div>
+    ${days.map((d) => `<h3>${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</h3>
+      <div class="card list">${d.items.map((t) => txRow(t)).join("")}</div>`).join("")}
+    ${hits.length > shown.length ? `<p class="hint center">Mostrando los 200 más recientes. Añade otra palabra para afinar.</p>` : ""}`;
+}
+function bindTxRows(root = document) {
+  $$("[data-tx]", root).forEach((b) => (b.onclick = async () => openTxForm(await DB.get("transactions", b.dataset.tx))));
+}
+
 function bindEntrada() {
+  const q = $("#q");
+  let timer;
+  q.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      searchQ = q.value.trim();
+      // Only the list below changes while typing, so the phone keyboard stays open.
+      if (!searchQ) { render(); return; }
+      $("#qclear").hidden = false;
+      $("#entbody").innerHTML = await searchResults(searchQ); bindTxRows($("#entbody"));
+    }, 200);
+  };
+  q.onkeydown = (e) => { if (e.key === "Enter") q.blur(); };
+  $("#qclear").onclick = () => { searchQ = ""; render(); };
   $("#mprev").onclick = () => { month = shiftMonth(month, -1); render(); };
   $("#mnext").onclick = () => { month = shiftMonth(month, 1); render(); };
   $("#mnow") && ($("#mnow").onclick = () => { month = todayISO().slice(0, 7); render(); });

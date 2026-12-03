@@ -349,3 +349,32 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .evinc b{font-size:19px}
 .sub.small{font-size:13px;margin:-4px 0 8px}
 #evchart .ln.s-prev{stroke-dasharray:5 4}
+
+/* búsqueda en Entrada */
+.searchbox{position:relative;margin:0 0 14px}
+.searchbox .field{padding-left:38px;padding-right:38px;-webkit-appearance:none;appearance:none}
+.searchbox .field::-webkit-search-cancel-button{display:none}
+.searchbox .sicon{position:absolute;left:12px;top:50%;width:18px;height:18px;transform:translateY(-50%);color:var(--mute);pointer-events:none}
+.sclear{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:0;background:transparent;color:var(--mute);font-size:22px;line-height:1}
+.sres{margin:0;font-size:15px}
+
+/* soft colour per category: tinted tile, icon in the same hue */
+.txic.tint{background:color-mix(in srgb,var(--tc) 13%,var(--panel));color:var(--tc)}
+.txic.tint .ci{color:inherit}
+.t-exp-vivienda{--tc:light-dark(#4f6f93,#94b3d6)}
+.t-exp-consumibles{--tc:light-dark(#5b7f58,#9cc199)}
+.t-exp-f-b{--tc:light-dark(#a2684b,#dca88c)}
+.t-exp-transporte{--tc:light-dark(#6964a0,#aaa6d8)}
+.t-exp-salud{--tc:light-dark(#a65d6e,#dc9eab)}
+.t-exp-discrecionales{--tc:light-dark(#86689b,#c3a9d6)}
+.t-exp-ocio{--tc:light-dark(#977233,#d7b679)}
+.t-exp-viajes{--tc:light-dark(#478187,#8fc4c8)}
+.t-exp-educacion{--tc:light-dark(#727a3e,#b5bd80)}
+.t-exp-impuestos{--tc:light-dark(#6e6661,#b3aba6)}
+.t-exp-regalos{--tc:light-dark(#a3577f,#dc9cbd)}
+.t-exp-otros{--tc:light-dark(#68727a,#a9b2b9)}
+.t-inc-salario{--tc:light-dark(#3e7b58,#86c3a0)}
+.t-inc-alquiler{--tc:light-dark(#4f6f93,#94b3d6)}
+.t-inc-ingresos-financieros{--tc:light-dark(#3f7d78,#87c2bd)}
+.t-inc-otros{--tc:light-dark(#68727a,#a9b2b9)}
+.t-none{--tc:var(--mute)}
