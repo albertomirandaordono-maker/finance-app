@@ -11,6 +11,7 @@ Salud: Seguro médico, Médico/dentista, Farmacia, Gimnasio y deporte, Urgencias
 Discrecionales: Ropa, Cuidado personal, Peluquería
 Ocio: Suscripciones, Videojuegos, Actividades Familia, Cine, Otros entretenimiento
 Viajes: Vuelos, Alojamiento, Transporte, Actividades
+Business trips: Hotels, Per diem
 Educación: Leo Guardería, Mateo Guardería, Excursiones, Otros gastos educación
 Impuestos: Impuesto sobre la renta (IRAS), Otros
 Regalos: Chloe, Leo, Mateo, Otros

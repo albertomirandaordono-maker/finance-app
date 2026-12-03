@@ -22,7 +22,7 @@ window.CAT_ICONS = (() => {
   };
   const BY_ID = {
     "exp:vivienda": "house", "exp:consumibles": "cart", "exp:f-b": "utensils", "exp:transporte": "bus",
-    "exp:salud": "heart", "exp:discrecionales": "shirt", "exp:ocio": "ticket", "exp:viajes": "plane",
+    "exp:salud": "heart", "exp:discrecionales": "shirt", "exp:ocio": "ticket", "exp:viajes": "plane", "exp:business-trips": "briefcase",
     "exp:educacion": "cap", "exp:impuestos": "receipt", "exp:regalos": "gift", "exp:otros": "box",
     "inc:salario": "briefcase", "inc:alquiler": "key", "inc:ingresos-financieros": "trend", "inc:otros": "plus",
   };

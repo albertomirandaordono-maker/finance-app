@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.7";
+const APP_VERSION = "1.0.0-paso6.8";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -465,7 +465,7 @@ async function viewEntrada() {
 // One movement as a tappable row (used in Entrada and in Análisis drill-downs).
 // Soft colour per parent category (classes in app.css); custom categories fall back to grey.
 const TINTED = new Set(["exp:vivienda", "exp:consumibles", "exp:f-b", "exp:transporte", "exp:salud", "exp:discrecionales", "exp:ocio",
-  "exp:viajes", "exp:educacion", "exp:impuestos", "exp:regalos", "exp:otros", "inc:salario", "inc:alquiler", "inc:ingresos-financieros", "inc:otros"]);
+  "exp:viajes", "exp:business-trips", "exp:educacion", "exp:impuestos", "exp:regalos", "exp:otros", "inc:salario", "inc:alquiler", "inc:ingresos-financieros", "inc:otros"]);
 const tintClass = (id) => "tint " + (TINTED.has(id) ? "t-" + id.replace(":", "-") : id.startsWith("inc:") ? "t-inc-otros" : "t-none");
 
 function txRow(t, extra = "") {
@@ -1893,6 +1893,18 @@ const ruleSummary = (rules) => (rules || []).map(([re, id]) => `${re ? re.replac
 const dayLong = (iso) => parseISO(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
 const dayBefore = (iso) => { const d = parseISO(iso); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
+function ensureBusinessTrips() {
+  const want = [{ id: "exp:business-trips", name: "Business trips", parentId: null },
+    { id: "exp:business-trips/hotels", name: "Hotels", parentId: "exp:business-trips" },
+    { id: "exp:business-trips/per-diem", name: "Per diem", parentId: "exp:business-trips" }];
+  const viajes = CATS.find((c) => c.id === "exp:viajes");
+  const added = want.filter((w) => !CATS.some((c) => c.id === w.id)).map((w, i) => ({
+    ...w, type: "expense", archived: false,
+    order: w.parentId ? i : viajes ? viajes.order + 0.5 : 99 }));
+  CATS.push(...added);
+  return added;
+}
+
 async function openMwImport(file) {
   let list;
   try { list = await MyWallet.extract(await file.arrayBuffer()); } catch (e) { toast(e.message || "No se pudo leer el archivo"); return; }
@@ -1903,6 +1915,8 @@ async function openMwImport(file) {
   // Where the other data starts (Money Lover or typed by hand): by default import only what comes before, so nothing is counted twice.
   const firstOther = all.filter((t) => t.source !== "mywallet").reduce((m, t) => (!m || t.date < m ? t.date : m), null);
   const overlap = firstOther && firstOther <= info.to;
+  // "Business trips" (Hotels, Per diem) is new: offer it in the lists now, and save it only if the import uses it.
+  const added = ensureBusinessTrips();
   const saved = (await DB.get("meta", "mwMapping")) || {};
   const mapping = {};
   info.categories.forEach((c) => (mapping[c.id] = saved.map?.[c.id] || MyWallet.defaultTarget(c.id, c.type)));
@@ -1941,11 +1955,17 @@ async function openMwImport(file) {
     mapping[sel.dataset.map] = sel.value;
     const r = $(`[data-rule="${CSS.escape(sel.dataset.map)}"]`, d); if (r) r.hidden = sel.value !== "auto";
   }));
+  let done = false;
+  d.addEventListener("close", () => { if (!done) CATS = CATS.filter((c) => !added.includes(c)); }, { once: true });
   $("[data-act=cancel]", d).onclick = () => d.close();
   go.onclick = async () => {
-    go.disabled = true; go.textContent = "Importando…";
+    go.disabled = true; go.textContent = "Importando…"; done = true;
     await DB.put("meta", { key: "mwMapping", map: { ...(saved.map || {}), ...mapping } });
     const recs = MyWallet.convert(pick(), mapping, resolveTarget);
+    const usedIds = new Set(recs.flatMap((r) => [r.categoryId, r.subId]));
+    const keep = added.filter((c) => usedIds.has(c.id) || added.some((k) => k.parentId === c.id && usedIds.has(k.id)));
+    CATS = CATS.filter((c) => !added.includes(c) || keep.includes(c));
+    if (keep.length) await DB.putMany("categories", keep);
     await DB.putMany("transactions", recs);
     const used = [...new Set(recs.map((r) => r.currency))].filter((c) => !S.currencies.includes(c));
     if (used.length) { S.currencies.push(...used); await saveSettings(); }
