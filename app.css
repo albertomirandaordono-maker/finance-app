@@ -193,7 +193,8 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .tiprow strong{font-variant-numeric:tabular-nums}
 .tiprow span{color:var(--mute)}
 .key{display:inline-block;width:12px;height:3px;border-radius:2px}
-.legend{display:flex;gap:16px;font-size:13px;color:var(--mute);margin:0 0 6px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--mute);margin:0 0 6px}
+.legend i{flex:none}
 .legend span{display:inline-flex;align-items:center;gap:6px}
 .sw{display:inline-block;width:10px;height:10px;border-radius:3px}
 .tablev{margin-top:8px;font-size:13px}

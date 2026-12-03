@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.4";
+const APP_VERSION = "1.0.0-paso6.5";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -672,13 +672,25 @@ function openTxForm(t) {
 // Colours: orange = gastos, blue = ingresos (validated for colour-blindness in light and dark).
 // Category colours (pie chart): the 7 categories with the most money all-time get a fixed slot each;
 // the rest share a neutral grey. Fixed per category, so changing the period never repaints a slice.
-const RANGES = [["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "Este año"], ["24m", "24 meses"], ["all", "Todo"]];
+// Period chips: this week, this month, rolling months, YTD, each past calendar year with data,
+// "since <year>", 24 months and everything. Built from the data so new years appear on their own.
+function rangeList(first) {
+  const Y = +todayISO().slice(0, 4), fy = first ? +first.slice(0, 4) : Y;
+  const past = []; for (let y = Y - 1; y >= fy; y--) past.push([`y${y}`, String(y)]);
+  const since = []; for (let y = fy; y < Y; y++) since.push([`from${y}`, `Desde ${y}`]);
+  return [["1w", "Esta semana"], ["1m", "Este mes"], ["3m", "3 meses"], ["6m", "6 meses"], ["12m", "12 meses"], ["ytd", "YTD"],
+    ...past, ...since, ["24m", "24 meses"], ["all", "Todo"]];
+}
 let ana = { view: "resumen", range: "6m", type: "expense", cat: null, gran: "month" };
 const TYPE_LABEL = { expense: "Gastos", income: "Ingresos", savings: "Ahorro" };
 
 // first: the month of the oldest movement (only used by "all").
 function rangeMonths(r, first) {
   const now = todayISO().slice(0, 7);
+  const span = (a, b) => { const out = []; for (let m = a; m <= b; m = shiftMonth(m, 1)) out.push(m); return out; };
+  if (r === "1w") { const m0 = mondayOf(todayISO()); return span(m0.slice(0, 7), addDaysISO(m0, 6).slice(0, 7)); }
+  if (/^y\d{4}$/.test(r)) return span(`${r.slice(1)}-01`, `${r.slice(1)}-12`);
+  if (/^from\d{4}$/.test(r)) return span(`${r.slice(4)}-01`, now);
   let n = r === "ytd" ? Number(now.slice(5)) : parseInt(r, 10);
   if (r === "all") n = first && first < now ? (+now.slice(0, 4) - +first.slice(0, 4)) * 12 + (+now.slice(5) - +first.slice(5)) + 1 : 1;
   return Array.from({ length: n }, (_, i) => shiftMonth(now, i - n + 1));
@@ -740,31 +752,69 @@ function savingsDelta(cur, prev) {
 const CHARTS = {};
 // Column chart in SVG. series: [{ key, name, values[] }]; colours come from CSS (.s-expense / .s-income).
 // Each column group is one tap/hover target; the tooltip is filled with textContent (names are user data).
-function columnChart(id, { labels, series, tips, every = 1 }) {
+function columnChart(id, { labels, series, tips, every = 1, line = null }) {
   CHARTS[id] = { tips };
   const W = 360, H = 190, L = 44, R = 6, T = 10, Bm = 24;
   const pw = W - L - R, ph = H - T - Bm, n = labels.length;
-  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.values)));
-  const y = (v) => T + ph - (v / max) * ph;
+  const lv = line ? line.values : [];
+  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.values), ...lv));
+  const lowest = Math.min(0, ...lv), lo = lowest < 0 ? -niceMax(-lowest) : 0;
+  const y = (v) => T + ph - ((v - lo) / (max - lo)) * ph, base = y(0);
   const band = pw / n, k = series.length, gap = 2;
   const bw = Math.max(1.5, Math.min(24, (band * 0.72 - gap * (k - 1)) / k));
   const groupW = bw * k + gap * (k - 1);
-  let svg = [0, max / 2, max].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
+  let svg = (lo < 0 ? [lo, 0, max] : [0, max / 2, max]).map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
   for (let i = 0; i < n; i++) {
     const x0 = L + band * i + (band - groupW) / 2;
     series.forEach((s, j) => {
       const v = s.values[i]; if (!(v > 0)) return;
-      const x = x0 + j * (bw + gap), top = y(v), h = T + ph - top, r = Math.min(4, bw / 2, h);
+      const x = x0 + j * (bw + gap), top = y(v), h = base - top, r = Math.min(4, bw / 2, h);
       // Rounded data end, square at the baseline.
-      svg += `<path class="s-${s.key}" d="M${x},${T + ph}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${T + ph}Z"/>`;
+      svg += `<path class="s-${s.key}" d="M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z"/>`;
     });
     // The last label is forced only when it is far enough from the previous one not to overlap.
     if (i % every === 0 || (i === n - 1 && (n - 1) % every >= Math.max(1, every * 0.75))) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
     svg += `<rect class="hit" data-chart="${id}" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${ph + Bm}" tabindex="0" role="button" aria-label="${esc(tips[i].title)}"/>`;
   }
-  svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
-  const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span><i class="sw s-${s.key}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
+  svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${base}" y2="${base}"/>`;
+  if (line) {
+    const cx = (i) => (L + band * i + band / 2).toFixed(1);
+    svg += `<path class="ln s-${line.key}" d="${lv.map((v, i) => `${i ? "L" : "M"}${cx(i)},${y(v).toFixed(1)}`).join("")}"/>`;
+    if (n <= 24) svg += lv.map((v, i) => `<circle class="dot s-${line.key}" cx="${cx(i)}" cy="${y(v).toFixed(1)}" r="2.6"/>`).join("");
+    // Hit areas go on top of the line so tapping a month still works.
+    svg = svg.replace(/(<rect class="hit"[^>]*\/>)/g, "") + [...svg.matchAll(/<rect class="hit"[^>]*\/>/g)].map((m) => m[0]).join("");
+  }
+  const keys = [...series.map((s) => `<span><i class="sw s-${s.key}"></i>${esc(s.name)}</span>`), ...(line ? [`<span><i class="lk s-${line.key}"></i>${esc(line.name)}</span>`] : [])];
+  const legend = keys.length > 1 ? `<div class="legend">${keys.join("")}</div>` : "";
   return `${legend}<div class="chart" id="${id}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de columnas">${svg}</svg><div class="tip" hidden></div></div>`;
+}
+
+// Stacked columns: stacks[i] = [{ slot, v }] bottom-up; colours are the category slots (c0–c7).
+function stackChart(id, { labels, stacks, legend, tips, every = 1 }) {
+  CHARTS[id] = { tips };
+  const W = 360, H = 190, L = 44, R = 6, T = 10, Bm = 24;
+  const pw = W - L - R, ph = H - T - Bm, n = labels.length;
+  const max = niceMax(Math.max(0, ...stacks.map((st) => st.reduce((a, x) => a + x.v, 0))));
+  const y = (v) => T + ph - (v / max) * ph;
+  const band = pw / n, bw = Math.max(2, Math.min(26, band * 0.7));
+  let svg = [0, max / 2, max].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
+  for (let i = 0; i < n; i++) {
+    const x = L + band * i + (band - bw) / 2;
+    let acc = 0;
+    stacks[i].forEach((seg, j) => {
+      const y0 = y(acc), y1 = y(acc + seg.v); acc += seg.v;
+      const last = j === stacks[i].length - 1, r = last ? Math.min(3, bw / 2, y0 - y1) : 0;
+      // 1px surface gap between segments; only the top segment gets rounded corners.
+      const top = y1 + (last ? 0 : 0.5), bot = y0 - (j ? 0.5 : 0);
+      if (bot - top < 0.3) return;
+      svg += `<path class="c${seg.slot}" d="M${x},${bot}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${bot}Z"/>`;
+    });
+    if (i % every === 0) svg += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 7}" text-anchor="middle">${esc(labels[i])}</text>`;
+    svg += `<rect class="hit" data-chart="${id}" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${ph + Bm}" tabindex="0" role="button" aria-label="${esc(tips[i].title)}"/>`;
+  }
+  svg += `<line class="axis" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
+  const leg = legend.length ? `<div class="legend">${legend.map((l) => `<span><i class="sw c${l.slot}"></i>${esc(l.name)}</span>`).join("")}</div>` : "";
+  return `${leg}<div class="chart" id="${id}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Columnas por categoría">${svg}</svg><div class="tip" hidden></div></div>`;
 }
 
 // Cumulative line chart with a crosshair. series: [{ key, name, values[] }] (null = no data yet).
@@ -817,7 +867,7 @@ function showTip(box, anchorX, t) {
   const head = document.createElement("b"); head.textContent = t.title; tip.append(head);
   t.rows.forEach(([key, label, value]) => {
     const row = document.createElement("div"); row.className = "tiprow";
-    if (key) { const k = document.createElement("i"); k.className = "key s-" + key; row.append(k); }
+    if (key) { const k = document.createElement("i"); k.className = "key " + (/^c\d$/.test(key) ? key : "s-" + key); row.append(k); }
     const v = document.createElement("strong"); v.textContent = value;
     const l = document.createElement("span"); l.textContent = label;
     row.append(v, l); tip.append(row);
@@ -889,18 +939,21 @@ async function viewResumen() {
   const B = S.baseCurrency;
   const everything = await DB.all("transactions");
   const first = everything.reduce((m, t) => (!m || t.date < m ? t.date : m), null)?.slice(0, 7);
+  const RANGES = rangeList(first);
+  if (!RANGES.some(([k]) => k === ana.range)) ana.range = "6m";
   const months = rangeMonths(ana.range, first);
-  const single = months.length === 1, lastM = months[months.length - 1];
-  const from = `${months[0]}-01`, to = `${lastM}-31`;
+  const week = ana.range === "1w";
+  const single = months.length === 1 || week, lastM = months[months.length - 1];
+  const from = week ? mondayOf(todayISO()) : `${months[0]}-01`, to = week ? addDaysISO(from, 6) : `${lastM}-31`;
   const { rows, missing, nMissing } = convertAll(everything.filter((t) => t.date >= from && t.date <= to));
   const slots = colorSlots(convertAll(everything).rows);
   const sum = (f) => rows.filter(f).reduce((a, r) => a + r.v, 0);
   const exp = sum((r) => r.t.type === "expense"), inc = sum((r) => r.t.type === "income"), net = inc - exp;
 
-  const periodLabel = single ? monthLong(months[0])
+  const periodLabel = week ? `Semana del ${dayShort(from)} al ${dayShort(to)}` : /^y\d{4}$/.test(ana.range) ? `Año ${ana.range.slice(1)}` : single ? monthLong(months[0])
     : `${monthShort(months[0])}${months[0].slice(0, 4) !== lastM.slice(0, 4) ? " " + months[0].slice(0, 4) : ""} – ${monthLong(lastM)}`;
   const filters = `<p class="sub">${periodLabel} · en ${B}</p><div class="filters">
-    <div class="chips scroll" role="tablist">${RANGES.map(([k, l]) => `<button class="chip ${ana.range === k ? "on" : ""}" data-range="${k}" role="tab" aria-selected="${ana.range === k}">${l}</button>`).join("")}</div>
+    <div class="chips scroll" id="ranges" role="tablist">${RANGES.map(([k, l]) => `<button class="chip ${ana.range === k ? "on" : ""}" data-range="${k}" role="tab" aria-selected="${ana.range === k}">${l}</button>`).join("")}</div>
   </div>`;
   if (!rows.length) return `${filters}${missingNote(missing, nMissing)}<div class="card empty"><p><b>Sin movimientos en este periodo.</b></p><p class="mute">Apunta gastos e ingresos en la pestaña Entrada y aquí verás el desglose.</p></div>`;
 
@@ -910,13 +963,15 @@ async function viewResumen() {
     ["Tasa de ahorro", inc > 0 ? Math.round((net / inc) * 100) + "%" : "—", inc > 0 ? (net >= 0 ? "pos" : "neg") : ""],
   ];
   if (!single) kpis.push(["Gasto medio al mes", money0(exp / months.length), ""]);
+  if (week) kpis.push(["Gasto medio al día", money0(exp / Math.max(1, Math.min(7, Math.round((parseISO(todayISO()) - parseISO(from)) / 864e5) + 1))), ""]);
 
   // Trend: per month or per week (gastos vs ingresos), or per day when looking at a single month.
   let trend;
   const twoSeries = (per) => [{ key: "expense", name: "Gastos", values: per.map((x) => x.e) }, { key: "income", name: "Ingresos", values: per.map((x) => x.i) }];
   const tipRows = (x) => [["expense", "gastos", fmtMoney(x.e, B)], ["income", "ingresos", fmtMoney(x.i, B)], ["", "neto", fmtMoney(x.i - x.e, B, true)]];
   if (!single) {
-    const granSeg = `<div class="seg mini" role="tablist">
+    if (months.length >= 12) ana.gran = "month";
+    const granSeg = months.length >= 12 ? "" : `<div class="seg mini" role="tablist">
       <button role="tab" data-gran="month" aria-selected="${ana.gran === "month"}">Por mes</button>
       <button role="tab" data-gran="week" aria-selected="${ana.gran === "week"}">Por semana</button></div>`;
     if (ana.gran === "week") {
@@ -939,21 +994,52 @@ async function viewResumen() {
       trend = `<h3>Evolución mensual</h3><div class="card">${granSeg}
         ${columnChart("trend", {
           labels: per.map((x) => mLabel(x.m)), series: twoSeries(per),
+          line: { key: "savings", name: "Ahorro", values: per.map((x) => x.i - x.e) },
           tips: per.map((x) => ({ title: monthLong(x.m), rows: tipRows(x) })),
           every: months.length > 12 ? Math.ceil(months.length / 6) : months.length > 8 ? 2 : 1,
         })}
         <details class="tablev"><summary>Ver tabla</summary><table><thead><tr><th>Mes</th><th>Gastos</th><th>Ingresos</th><th>Neto</th></tr></thead><tbody>
           ${per.map((x) => `<tr><td>${mLabel(x.m)}</td><td>${fmtCompact(x.e)}</td><td>${fmtCompact(x.i)}</td><td>${(x.i - x.e >= 0 ? "+" : "−") + fmtCompact(Math.abs(x.i - x.e))}</td></tr>`).join("")}
         </tbody></table></details></div>`;
+      // Everything, or since a year: cumulative savings month by month.
+      if (ana.range === "all" || /^from\d{4}$/.test(ana.range)) {
+        let acc = 0;
+        const cum = per.map((x) => (acc += x.i - x.e));
+        const every = Math.max(1, Math.ceil(per.length / 6));
+        trend += `<h3>Ahorro acumulado</h3><div class="card">
+          ${lineChart("cumsav", {
+            n: per.length, series: [{ key: "savings", name: "Ahorro acumulado", values: cum }],
+            labelAt: (i) => (i % every === 0 ? mLabel(per[i].m) : ""), tipTitle: (i) => capFirst(monthLong(per[i].m)),
+          })}
+          <p class="hint">Desde ${monthLong(per[0].m)} has ahorrado <b>${fmtMoney(acc, B, true)}</b>: ingresos menos gastos, mes a mes.</p></div>`;
+      }
     }
   } else {
-    const per = Array.from({ length: daysIn(months[0]) }, () => 0);
-    rows.forEach(({ t, v }) => { if (t.type === ana.type) per[+t.date.slice(8) - 1] += v; });
+    // Day by day (a month or this week), each bar split by category of the selected type.
+    const days = []; for (let d = from; d <= to; d = addDaysISO(d, 1)) days.push(d);
+    const di = Object.fromEntries(days.map((d, i) => [d, i]));
+    const perDay = days.map(() => ({}));
+    const catTot = {};
+    rows.forEach(({ t, v }) => {
+      if (t.type !== ana.type || di[t.date] == null) return;
+      const k = slots[t.categoryId] ? t.categoryId : "_rest";
+      perDay[di[t.date]][k] = (perDay[di[t.date]][k] || 0) + v; catTot[k] = (catTot[k] || 0) + v;
+    });
+    const order = Object.keys(catTot).sort((a, b) => (a === "_rest") - (b === "_rest") || catTot[b] - catTot[a]);
+    const slotOf = (k) => (k === "_rest" ? 0 : slots[k]);
+    const nameOf = (k) => (k === "_rest" ? "Resto" : catName(k));
     trend = `<h3>${TYPE_LABEL[ana.type]} por día</h3><div class="card">
-      ${columnChart("trend", {
-        labels: per.map((_, i) => String(i + 1)), series: [{ key: ana.type, name: TYPE_LABEL[ana.type], values: per }],
-        tips: per.map((v, i) => ({ title: parseISO(`${months[0]}-${pad(i + 1)}`).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" }), rows: [[ana.type, TYPE_LABEL[ana.type].toLowerCase(), fmtMoney(v, B)]] })),
-        every: 5,
+      ${stackChart("trend", {
+        labels: days.map((d) => (week ? `${WEEKDAYS[di[d]]} ${+d.slice(8)}` : String(+d.slice(8)))),
+        stacks: perDay.map((o) => order.filter((k) => o[k] > 0).map((k) => ({ slot: slotOf(k), v: o[k] }))),
+        legend: order.map((k) => ({ slot: slotOf(k), name: nameOf(k) })),
+        tips: perDay.map((o, i) => {
+          const parts = order.filter((k) => o[k] > 0);
+          const total = parts.reduce((a, k) => a + o[k], 0);
+          return { title: parseISO(days[i]).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" }),
+            rows: [...parts.map((k) => ["c" + slotOf(k), nameOf(k), fmtMoney(o[k], B)]), ["", "total", fmtMoney(total, B)]] };
+        }),
+        every: week ? 1 : 5,
       })}</div>`;
   }
 
@@ -1121,6 +1207,8 @@ async function viewComparar() {
 function bindAnalisis() {
   $$("[data-aview]").forEach((b) => (b.onclick = () => { ana.view = b.dataset.aview; render(); }));
   $$("[data-range]").forEach((b) => (b.onclick = () => { ana.range = b.dataset.range; render(); }));
+  // Keep the selected period chip visible in the scrolling row.
+  const on = $("#ranges .chip.on"); if (on) { const r = on.parentElement; r.scrollLeft = on.offsetLeft - (r.clientWidth - on.offsetWidth) / 2; }
   $$("[data-gran]").forEach((b) => (b.onclick = () => { ana.gran = b.dataset.gran; render(); }));
   $$("[data-atype]").forEach((b) => (b.onclick = () => { if (ana.type !== b.dataset.atype) { ana.type = b.dataset.atype; ana.cat = null; render(); } }));
   $$("[data-drill]").forEach((b) => (b.onclick = () => { ana.cat = b.dataset.drill; render().then(() => $("#undrill")?.closest(".card").scrollIntoView({ block: "start" })); }));
