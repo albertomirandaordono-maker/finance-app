@@ -98,3 +98,50 @@ dialog#sheet::backdrop{background:rgb(0 0 0/.35)}
 .sheet .row2{margin-top:4px}
 
 #toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:9;max-width:480px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:14px;padding:12px 16px;font-weight:600;text-align:center}
+
+/* toast with action */
+#toast{display:flex;align-items:center;justify-content:center;gap:14px}
+#toast[hidden]{display:none}
+#toast button{border:0;background:transparent;color:var(--acc-soft);font-weight:700;text-decoration:underline;padding:4px}
+
+/* entrada */
+.monthnav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 -10px 4px}
+.monthnav h2{margin:0;text-align:center;flex:1;font-size:24px}
+.monthnav h2::first-letter{text-transform:uppercase}
+.center{text-align:center;margin:0 0 6px}
+.linkbtn{border:0;background:transparent;color:var(--acc);font-weight:600;padding:8px 4px;min-height:44px}
+.linkbtn.strong{font-weight:800}
+.addrow{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 14px}
+.btn.big{min-height:52px;font-size:17px}
+.btn.inc{color:var(--acc);border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
+.pos{color:var(--acc)}
+.neg{color:var(--red)}
+.totals .trow{display:grid;grid-template-columns:3.2em repeat(3,minmax(0,1fr));gap:6px;text-align:right;padding:3px 0;font-size:15px}
+.totals .thead{font-size:12px;color:var(--mute);font-weight:600}
+.totals .cur{text-align:left;font-weight:700}
+.totals .hint{margin-top:6px}
+.card.list{padding:0 16px}
+.txrow{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;text-align:left;padding:11px 0;border-bottom:1px solid var(--line)}
+.txrow:last-child{border-bottom:0}
+.txmain{flex:1;display:flex;flex-direction:column;line-height:1.3}
+.txmain b{font-weight:600}
+.txmain .mute{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.amt{font-weight:700;white-space:nowrap}
+.empty{text-align:center;padding:28px 16px}
+.empty p{margin:4px 0}
+.view h3::first-letter{text-transform:uppercase}
+
+/* add/edit form */
+dialog.formdlg{border:0;padding:0;background:transparent;max-width:none;width:100%;margin:auto auto 0;color:var(--ink);max-height:94dvh;overflow:auto;overscroll-behavior:contain}
+dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
+.sheet.tall{gap:6px;padding-top:6px}
+.sheet-top{display:flex;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;background:var(--bg);z-index:1;margin:0 -4px}
+.sheet .seg{margin:4px 0 8px}
+.sheet .lbl{margin:10px 0 6px}
+.sheet .chips{margin:0}
+.opt{font-weight:400;color:var(--mute)}
+.field.amount{font-size:30px;font-weight:700;min-height:60px;letter-spacing:-.01em}
+.chips.cur{margin-top:8px}
+.err{color:var(--red);font-weight:600;margin:10px 0 0}
+.sheet .btn.full{margin-top:14px}
+.sheet .row2{margin-top:8px}

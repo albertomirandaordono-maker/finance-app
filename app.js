@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso1";
+const APP_VERSION = "1.0.0-paso2";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -15,9 +15,13 @@ const CURRENCIES = {
 };
 
 /* ---------- small UI helpers ---------- */
-function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2400);
+// Short message at the bottom. Optional action, e.g. { label: "Deshacer", fn }.
+function toast(msg, action) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ""}`;
+  if (action) $("button", t).onclick = () => { t.hidden = true; action.fn(); };
+  t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), action ? 5000 : 2400);
 }
 // Bottom sheet with a list of actions. Resolves with the chosen key, or null.
 function sheet(title, actions) {
@@ -117,10 +121,7 @@ function comingSoon(step, title, lead, bullets) {
 }
 
 const VIEWS = {
-  entrada: () => comingSoon(2, "Entrada", `Movimientos de ${monthLabel()}`, [
-    "Formulario rápido para apuntar gastos e ingresos: fecha, importe, moneda, categoría y subcategoría",
-    "Lista de movimientos del mes, con edición y borrado",
-  ]),
+  entrada: viewEntrada,
   analisis: () => comingSoon(4, "Análisis", "Hacia dónde va el dinero", [
     "Desglose por categoría y subcategoría", "Evolución mes a mes de gastos e ingresos", "Filtros por periodo",
   ]),
@@ -300,8 +301,171 @@ function bindCategories() {
   }));
 }
 
+/* ---------- entrada: movements of a month + add/edit form ---------- */
+const pad = (n) => String(n).padStart(2, "0");
+// Local date (not UTC: in Singapore UTC would still be "yesterday" until 8am).
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const parseISO = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d || 1); };
+const shiftMonth = (ym, k) => { const d = parseISO(ym + "-01"); d.setMonth(d.getMonth() + k); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const DECIMALS = { JPY: 0, KRW: 0, IDR: 0, ISK: 0, HUF: 0 };
+function fmtMoney(n, cur, sign = false) {
+  const s = new Intl.NumberFormat("es-ES", { minimumFractionDigits: DECIMALS[cur] ?? 2, maximumFractionDigits: DECIMALS[cur] ?? 2, useGrouping: "always" }).format(Math.abs(n));
+  return `${sign ? (n < 0 ? "−" : "+") : n < 0 ? "−" : ""}${s} ${cur}`;
+}
+// Accepts "12,5", "12.50", "1.234,56", "1,234.56", "1 234".
+function parseAmount(raw) {
+  let s = String(raw).replace(/[\s']/g, "");
+  if (!s) return NaN;
+  const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
+  if (lc > -1 && ld > -1) s = lc > ld ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  else if (lc > -1 || ld > -1) {
+    const sep = lc > -1 ? "," : ".";
+    // "1.234" / "12,345,678" are thousands; anything else with one separator is decimals.
+    if (new RegExp(`^\\d{1,3}(\\${sep}\\d{3})+$`).test(s)) s = s.split(sep).join("");
+    else s = s.replace(sep, ".");
+  }
+  if (!/^\d*\.?\d*$/.test(s) || s === ".") return NaN;
+  return parseFloat(s);
+}
+const catName = (id) => CATS.find((c) => c.id === id)?.name ?? "Sin categoría";
+
+let month = todayISO().slice(0, 7);
+
+async function viewEntrada() {
+  const tx = (await DB.range("transactions", "date", `${month}-01`, `${month}-31`))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+  // Totals per currency (conversion to the base currency arrives in step 3).
+  const tot = {};
+  tx.forEach((t) => { const x = (tot[t.currency] ??= { expense: 0, income: 0 }); x[t.type] += t.amount; });
+  const curs = Object.keys(tot).sort((a, b) => (a === S.baseCurrency ? -1 : b === S.baseCurrency ? 1 : a.localeCompare(b)));
+  const days = [];
+  tx.forEach((t) => { const last = days[days.length - 1]; if (last && last.date === t.date) last.items.push(t); else days.push({ date: t.date, items: [t] }); });
+  const isNow = month === todayISO().slice(0, 7);
+  return `<section class="view wrap">
+    <div class="monthnav">
+      <button class="iconbtn" id="mprev" aria-label="Mes anterior">${I.back}</button>
+      <h2>${monthLabel(parseISO(month + "-01"))}</h2>
+      <button class="iconbtn" id="mnext" aria-label="Mes siguiente">${I.chev}</button>
+    </div>
+    ${isNow ? "" : `<p class="center"><button class="linkbtn" id="mnow">Volver al mes actual</button></p>`}
+    <div class="addrow">
+      <button class="btn primary big" data-new="expense">− Gasto</button>
+      <button class="btn big inc" data-new="income">+ Ingreso</button>
+    </div>
+    ${tx.length ? `<div class="card totals">
+      <div class="trow thead"><span></span><span>Gastos</span><span>Ingresos</span><span>Neto</span></div>
+      ${curs.map((c) => `<div class="trow"><span class="cur">${c}</span>
+        <span>${fmtMoney(tot[c].expense, c).replace(" " + c, "")}</span>
+        <span class="pos">${fmtMoney(tot[c].income, c).replace(" " + c, "")}</span>
+        <span class="${tot[c].income - tot[c].expense >= 0 ? "pos" : "neg"}">${fmtMoney(tot[c].income - tot[c].expense, c, true).replace(" " + c, "")}</span></div>`).join("")}
+      ${curs.length > 1 ? `<p class="hint">Totales por moneda. La conversión a ${S.baseCurrency} llega en el paso 3.</p>` : ""}
+    </div>
+    ${days.map((d) => `<h3>${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
+      <div class="card list">${d.items.map((t) => `<button class="txrow" data-tx="${esc(t.id)}">
+        <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
+          <span class="mute">${esc([t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
+        <span class="amt ${t.type === "income" ? "pos" : ""}">${fmtMoney(t.type === "income" ? t.amount : -t.amount, t.currency, t.type === "income")}</span>
+      </button>`).join("")}</div>`).join("")}`
+    : `<div class="card empty"><p><b>Sin movimientos en ${monthLabel(parseISO(month + "-01"))}.</b></p><p class="mute">Apunta tu primer gasto o ingreso con los botones de arriba.</p></div>`}
+  </section>`;
+}
+
+function bindEntrada() {
+  $("#mprev").onclick = () => { month = shiftMonth(month, -1); render(); };
+  $("#mnext").onclick = () => { month = shiftMonth(month, 1); render(); };
+  $("#mnow") && ($("#mnow").onclick = () => { month = todayISO().slice(0, 7); render(); });
+  $$("[data-new]").forEach((b) => (b.onclick = () => openTxForm({ type: b.dataset.new })));
+  $$("[data-tx]").forEach((b) => (b.onclick = async () => openTxForm(await DB.get("transactions", b.dataset.tx))));
+}
+
+// The add/edit form lives in its own dialog so confirmation sheets can open on top of it.
+function openTxForm(t) {
+  const isNew = !t.id;
+  const defCur = S.currencies.includes(S.lastCurrency) ? S.lastCurrency : S.baseCurrency;
+  const draft = {
+    type: t.type || "expense", amount: t.amount != null ? String(t.amount).replace(".", ",") : "",
+    currency: t.currency || defCur, date: t.date || (isNow() ? todayISO() : `${month}-01`),
+    categoryId: t.categoryId || null, subId: t.subId || null, note: t.note || "",
+  };
+  function isNow() { return month === todayISO().slice(0, 7); }
+  const d = $("#form");
+  let error = "";
+
+  function draw() {
+    // Archived categories only show up when this movement already uses them.
+    const cats = parents(draft.type).concat(CATS.filter((c) => c.id === draft.categoryId && c.archived));
+    const subs = draft.categoryId ? children(draft.categoryId).concat(CATS.filter((c) => c.id === draft.subId && c.archived)) : [];
+    const curs = S.currencies.includes(draft.currency) ? S.currencies : [...S.currencies, draft.currency];
+    d.innerHTML = `<div class="sheet tall">
+      <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button>
+        <b>${isNew ? "Nuevo movimiento" : "Editar movimiento"}</b>
+        <button type="button" class="linkbtn strong" data-act="save">Guardar</button></div>
+      <div class="seg">
+        <button type="button" data-type="expense" aria-selected="${draft.type === "expense"}">Gasto</button>
+        <button type="button" data-type="income" aria-selected="${draft.type === "income"}">Ingreso</button>
+      </div>
+      <label class="lbl" for="f-amt">Importe</label>
+      <input id="f-amt" class="field amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(draft.amount)}">
+      <div class="chips cur">${curs.map((c) => `<button type="button" class="chip ${c === draft.currency ? "on" : ""}" data-cur="${c}">${c}</button>`).join("")}</div>
+      <label class="lbl" for="f-date">Fecha</label>
+      <input id="f-date" class="field" type="date" value="${esc(draft.date)}">
+      <p class="lbl">Categoría</p>
+      <div class="chips">${cats.map((c) => `<button type="button" class="chip ${c.id === draft.categoryId ? "on" : ""}" data-catpick="${esc(c.id)}">${esc(c.name)}</button>`).join("")}</div>
+      ${subs.length ? `<p class="lbl">Subcategoría <span class="opt">(opcional)</span></p>
+      <div class="chips">${subs.map((c) => `<button type="button" class="chip ${c.id === draft.subId ? "on" : ""}" data-subpick="${esc(c.id)}">${esc(c.name)}</button>`).join("")}</div>` : ""}
+      <label class="lbl" for="f-note">Nota <span class="opt">(opcional)</span></label>
+      <input id="f-note" class="field" autocomplete="off" maxlength="120" placeholder="p. ej. cena con amigos" value="${esc(draft.note)}">
+      ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
+      <button type="button" class="btn primary full" data-act="save">Guardar</button>
+      ${isNew ? "" : `<div class="row2"><button type="button" class="btn" data-act="dup">Duplicar</button><button type="button" class="btn danger" data-act="del">Borrar</button></div>`}
+    </div>`;
+    $("#f-amt", d).oninput = (e) => (draft.amount = e.target.value);
+    $("#f-date", d).onchange = (e) => (draft.date = e.target.value);
+    $("#f-note", d).oninput = (e) => (draft.note = e.target.value);
+    $$("[data-type]", d).forEach((b) => (b.onclick = () => { if (draft.type !== b.dataset.type) { draft.type = b.dataset.type; draft.categoryId = draft.subId = null; draw(); } }));
+    $$("[data-cur]", d).forEach((b) => (b.onclick = () => { draft.currency = b.dataset.cur; draw(); }));
+    $$("[data-catpick]", d).forEach((b) => (b.onclick = () => { if (draft.categoryId !== b.dataset.catpick) { draft.categoryId = b.dataset.catpick; draft.subId = null; error = ""; draw(); } }));
+    // Tapping the selected subcategory again clears it (it's optional).
+    $$("[data-subpick]", d).forEach((b) => (b.onclick = () => { draft.subId = draft.subId === b.dataset.subpick ? null : b.dataset.subpick; draw(); }));
+    $$("[data-act=cancel]", d).forEach((b) => (b.onclick = () => d.close()));
+    $$("[data-act=save]", d).forEach((b) => (b.onclick = save));
+    $("[data-act=dup]", d) && ($("[data-act=dup]", d).onclick = () => { d.close(); openTxForm({ ...draft, amount: parseAmount(draft.amount), date: todayISO() }); });
+    $("[data-act=del]", d) && ($("[data-act=del]", d).onclick = del);
+  }
+
+  async function save() {
+    const amount = parseAmount(draft.amount);
+    error = !(amount > 0) ? "Escribe un importe mayor que cero." : !draft.date ? "Elige una fecha." : !draft.categoryId ? "Elige una categoría." : "";
+    if (error) { const st = d.scrollTop; draw(); d.scrollTop = st; return; }
+    const now = Date.now();
+    const rec = {
+      ...(isNew ? { id: uid(), createdAt: now } : t),
+      type: draft.type, date: draft.date, amount: Math.round(amount * 100) / 100, currency: draft.currency,
+      categoryId: draft.categoryId, subId: draft.subId, note: draft.note.trim(), updatedAt: now,
+    };
+    await DB.put("transactions", rec);
+    if (S.lastCurrency !== rec.currency) { S.lastCurrency = rec.currency; saveSettings(); }
+    d.close();
+    month = rec.date.slice(0, 7); // show the month where it landed
+    toast(isNew ? (rec.type === "income" ? "Ingreso guardado" : "Gasto guardado") : "Cambios guardados");
+    if (route() !== "entrada") location.hash = "#entrada"; else render();
+  }
+
+  async function del() {
+    if (!(await confirmBox("¿Borrar este movimiento?", "Borrar", true))) return;
+    await DB.del("transactions", t.id);
+    d.close(); render();
+    toast("Movimiento borrado", { label: "Deshacer", fn: async () => { await DB.put("transactions", t); render(); } });
+  }
+
+  draw();
+  d.showModal();
+  d.scrollTop = 0;
+  if (isNew) $("#f-amt", d).focus();
+}
+
 /* ---------- router ---------- */
-const BINDERS = { ajustes: bindSettings, categorias: bindCategories };
+const BINDERS = { entrada: bindEntrada, ajustes: bindSettings, categorias: bindCategories };
 function route() { const r = location.hash.slice(1); return VIEWS[r] ? r : "entrada"; }
 
 async function render() {
