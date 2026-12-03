@@ -145,3 +145,18 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .err{color:var(--red);font-weight:600;margin:10px 0 0}
 .sheet .btn.full{margin-top:14px}
 .sheet .row2{margin-top:8px}
+
+/* step 3: totals in base currency, conversions */
+.tgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.tgrid div{display:flex;flex-direction:column}
+.tgrid .tl{font-size:12px;color:var(--mute);font-weight:600}
+.tgrid b{font-size:19px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.totals .hint{margin-top:8px}
+.hint.warn{color:var(--red)}
+.amtcol{display:flex;flex-direction:column;align-items:flex-end;line-height:1.3}
+.conv{font-size:12px;color:var(--mute);white-space:nowrap}
+.fxbox{margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--panel);border:1px solid var(--line)}
+.fxbox .fxline{margin:0;font-size:14px}
+.fxbox .lbl{margin-top:0}
+.fxbox .linkbtn{padding:6px 0;min-height:36px}
+.fxbox .hint{margin-top:6px}

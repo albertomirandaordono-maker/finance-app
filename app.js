@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso2";
+const APP_VERSION = "1.0.0-paso3";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -87,6 +87,36 @@ async function seedIfNeeded() {
 async function load() {
   S = { ...DEFAULT_SETTINGS, ...((await DB.get("meta", "settings")) || {}) };
   CATS = await DB.all("categories");
+  await FX.load();
+}
+
+/* ---------- currency conversion ---------- */
+// Amount of a movement in the base currency, or null if we don't have the rate yet.
+// A manual rate ({ quote, rate }: 1 unit of the movement's currency = rate × quote) wins over the ECB one.
+function toBase(t, base = S.baseCurrency) {
+  if (t.currency === base) return t.amount;
+  let amt = t.amount, cur = t.currency;
+  if (t.manualRate) { amt *= t.manualRate.rate; cur = t.manualRate.quote; if (cur === base) return amt; }
+  const r = FX.rate(cur, base, t.date);
+  return r ? amt * r.rate : null;
+}
+// "1 EUR = 1,4695 SGD", flipped when the number would be tiny (1 SGD = 12.050 IDR).
+function fmtRate(from, to, rate) {
+  const f = (n) => n.toLocaleString("es-ES", n >= 1 ? { maximumFractionDigits: 4 } : { maximumSignificantDigits: 4 });
+  return rate >= 0.01 ? `1 ${from} = ${f(rate)} ${to}` : `1 ${to} = ${f(1 / rate)} ${from}`;
+}
+const fmtDay = (iso) => parseISO(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+// Download whatever rates are missing for the currencies and dates in use. Never throws.
+async function syncFx({ extraDate, force = false } = {}) {
+  try {
+    const all = await DB.all("transactions");
+    const curs = new Set([S.baseCurrency, ...S.currencies]);
+    all.forEach((t) => { curs.add(t.currency); if (t.manualRate) curs.add(t.manualRate.quote); });
+    const from = all.reduce((m, t) => (t.date < m ? t.date : m), extraDate && extraDate < FX.today() ? extraDate : FX.today());
+    const changed = await FX.sync(from, [...curs], force);
+    if (changed) dispatchEvent(new Event("fx-updated"));
+    return changed;
+  } catch { return false; }
 }
 const saveSettings = () => DB.put("meta", S);
 
@@ -159,6 +189,21 @@ async function viewSettings() {
       <select id="addcur" class="field"><option value="">Añadir moneda…</option>${others.map((c) => `<option value="${c}">${c} · ${esc(CURRENCIES[c])}</option>`).join("")}</select>
     </div>
 
+    <h3>Tipos de cambio</h3>
+    <div class="card">
+      ${(() => {
+        const cov = FX.coverage;
+        const lines = S.currencies.filter((c) => c !== S.baseCurrency).map((c) => {
+          const r = FX.rate(c, S.baseCurrency, FX.today());
+          return `<p class="stat"><span>${r ? fmtRate(c, S.baseCurrency, r.rate) : `${c} → ${S.baseCurrency}`}</span><b class="mute">${r ? `BCE ${fmtDay(r.date)}` : "sin datos"}</b></p>`;
+        }).join("");
+        return `${lines}
+          <p class="hint">${cov ? `Actualizado el ${new Date(cov.updatedAt).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}.` : "Aún no se han descargado."}
+          Tipos de referencia del BCE (vía Frankfurter); se actualizan solos al abrir la app con conexión. Solo se envían códigos de moneda y fechas, nunca importes.</p>`;
+      })()}
+      <button class="btn full" id="fxsync">Actualizar ahora</button>
+    </div>
+
     <h3>Categorías</h3>
     <a class="card rowlink" href="#categorias"><span><b>Editar categorías</b><br><span class="mute">${nExp} de gastos · ${nInc} de ingresos</span></span>${I.chev}</a>
 
@@ -182,10 +227,18 @@ function bindSettings() {
     S.baseCurrency = e.target.value;
     if (!S.currencies.includes(S.baseCurrency)) S.currencies.unshift(S.baseCurrency);
     await saveSettings(); toast(`Moneda base: ${S.baseCurrency}`); render();
+    if (await syncFx()) render();
   };
   $("#addcur").onchange = async (e) => {
     if (!e.target.value) return;
     S.currencies.push(e.target.value); await saveSettings(); render();
+    if (await syncFx()) render();
+  };
+  $("#fxsync").onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Actualizando…";
+    const ok = await syncFx({ force: true });
+    toast(ok ? "Tipos de cambio actualizados" : "No se pudo conectar. Inténtalo luego.");
+    render();
   };
   $$("[data-rm]").forEach((b) => (b.onclick = async () => {
     S.currencies = S.currencies.filter((c) => c !== b.dataset.rm); await saveSettings(); render();
@@ -198,6 +251,7 @@ function bindSettings() {
       const data = JSON.parse(await f.text());
       if (!(await confirmBox("¿Reemplazar todos los datos de este dispositivo por los de la copia?", "Restaurar", true))) return;
       await DB.restore(data); await load(); toast("Copia restaurada"); render();
+      if (await syncFx()) render();
     } catch (err) { toast(err.message || "No se pudo leer el archivo"); }
   };
   $("#wipe").onclick = async () => {
@@ -334,10 +388,17 @@ let month = todayISO().slice(0, 7);
 async function viewEntrada() {
   const tx = (await DB.range("transactions", "date", `${month}-01`, `${month}-31`))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
-  // Totals per currency (conversion to the base currency arrives in step 3).
-  const tot = {};
-  tx.forEach((t) => { const x = (tot[t.currency] ??= { expense: 0, income: 0 }); x[t.type] += t.amount; });
-  const curs = Object.keys(tot).sort((a, b) => (a === S.baseCurrency ? -1 : b === S.baseCurrency ? 1 : a.localeCompare(b)));
+  // Totals in the base currency, each movement converted at the rate of its own date.
+  const B = S.baseCurrency;
+  const tot = { expense: 0, income: 0 }, missing = {};
+  let foreign = false;
+  tx.forEach((t) => {
+    const v = toBase(t);
+    if (t.currency !== B) foreign = true;
+    if (v == null) missing[t.currency] = (missing[t.currency] || 0) + 1; else tot[t.type] += v;
+  });
+  const nMissing = Object.values(missing).reduce((a, b) => a + b, 0);
+  const net = tot.income - tot.expense;
   const days = [];
   tx.forEach((t) => { const last = days[days.length - 1]; if (last && last.date === t.date) last.items.push(t); else days.push({ date: t.date, items: [t] }); });
   const isNow = month === todayISO().slice(0, 7);
@@ -353,18 +414,20 @@ async function viewEntrada() {
       <button class="btn big inc" data-new="income">+ Ingreso</button>
     </div>
     ${tx.length ? `<div class="card totals">
-      <div class="trow thead"><span></span><span>Gastos</span><span>Ingresos</span><span>Neto</span></div>
-      ${curs.map((c) => `<div class="trow"><span class="cur">${c}</span>
-        <span>${fmtMoney(tot[c].expense, c).replace(" " + c, "")}</span>
-        <span class="pos">${fmtMoney(tot[c].income, c).replace(" " + c, "")}</span>
-        <span class="${tot[c].income - tot[c].expense >= 0 ? "pos" : "neg"}">${fmtMoney(tot[c].income - tot[c].expense, c, true).replace(" " + c, "")}</span></div>`).join("")}
-      ${curs.length > 1 ? `<p class="hint">Totales por moneda. La conversión a ${S.baseCurrency} llega en el paso 3.</p>` : ""}
+      <div class="tgrid">
+        <div><span class="tl">Gastos</span><b>${fmtMoney(tot.expense, B).replace(" " + B, "")}</b></div>
+        <div><span class="tl">Ingresos</span><b class="pos">${fmtMoney(tot.income, B).replace(" " + B, "")}</b></div>
+        <div><span class="tl">Neto</span><b class="${net >= 0 ? "pos" : "neg"}">${fmtMoney(net, B, true).replace(" " + B, "")}</b></div>
+      </div>
+      <p class="hint">En ${B}${foreign ? ", cada movimiento convertido con el tipo del BCE de su fecha" : ""}.</p>
+      ${nMissing ? `<p class="hint warn">${nMissing} movimiento${nMissing > 1 ? "s" : ""} en ${Object.keys(missing).join(", ")} sin tipo de cambio todavía: no ${nMissing > 1 ? "cuentan" : "cuenta"} en el total hasta que la app se conecte.</p>` : ""}
     </div>
     ${days.map((d) => `<h3>${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
       <div class="card list">${d.items.map((t) => `<button class="txrow" data-tx="${esc(t.id)}">
         <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
           <span class="mute">${esc([t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
-        <span class="amt ${t.type === "income" ? "pos" : ""}">${fmtMoney(t.type === "income" ? t.amount : -t.amount, t.currency, t.type === "income")}</span>
+        <span class="amtcol"><span class="amt ${t.type === "income" ? "pos" : ""}">${fmtMoney(t.type === "income" ? t.amount : -t.amount, t.currency, t.type === "income")}</span>
+          ${t.currency !== B ? (() => { const v = toBase(t); return `<span class="conv">${v == null ? "sin tipo" : "≈ " + fmtMoney(v, B)}${t.manualRate ? " ✎" : ""}</span>`; })() : ""}</span>
       </button>`).join("")}</div>`).join("")}`
     : `<div class="card empty"><p><b>Sin movimientos en ${monthLabel(parseISO(month + "-01"))}.</b></p><p class="mute">Apunta tu primer gasto o ingreso con los botones de arriba.</p></div>`}
   </section>`;
@@ -386,7 +449,13 @@ function openTxForm(t) {
     type: t.type || "expense", amount: t.amount != null ? String(t.amount).replace(".", ",") : "",
     currency: t.currency || defCur, date: t.date || (isNow() ? todayISO() : `${month}-01`),
     categoryId: t.categoryId || null, subId: t.subId || null, note: t.note || "",
+    // Manual exchange rate: edited as "real amount in base currency" when it is against the base.
+    manualRate: t.manualRate || null, manualBase: null,
   };
+  const num2 = (n) => (Math.round(n * 100) / 100).toFixed(2).replace(".", ",");
+  if (draft.manualRate && draft.manualRate.quote === S.baseCurrency && t.amount) {
+    draft.manualBase = num2(t.amount * draft.manualRate.rate); draft.manualRate = null;
+  }
   function isNow() { return month === todayISO().slice(0, 7); }
   const d = $("#form");
   let error = "";
@@ -407,6 +476,7 @@ function openTxForm(t) {
       <label class="lbl" for="f-amt">Importe</label>
       <input id="f-amt" class="field amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(draft.amount)}">
       <div class="chips cur">${curs.map((c) => `<button type="button" class="chip ${c === draft.currency ? "on" : ""}" data-cur="${c}">${c}</button>`).join("")}</div>
+      <div id="fxbox"></div>
       <label class="lbl" for="f-date">Fecha</label>
       <input id="f-date" class="field" type="date" value="${esc(draft.date)}">
       <p class="lbl">Categoría</p>
@@ -419,11 +489,14 @@ function openTxForm(t) {
       <button type="button" class="btn primary full" data-act="save">Guardar</button>
       ${isNew ? "" : `<div class="row2"><button type="button" class="btn" data-act="dup">Duplicar</button><button type="button" class="btn danger" data-act="del">Borrar</button></div>`}
     </div>`;
-    $("#f-amt", d).oninput = (e) => (draft.amount = e.target.value);
-    $("#f-date", d).onchange = (e) => (draft.date = e.target.value);
+    $("#f-amt", d).oninput = (e) => { draft.amount = e.target.value; drawFx(); };
+    $("#f-date", d).onchange = (e) => {
+      draft.date = e.target.value; drawFx();
+      if (draft.currency !== S.baseCurrency && draft.date && !FX.rate(draft.currency, S.baseCurrency, draft.date)) syncFx({ extraDate: draft.date });
+    };
     $("#f-note", d).oninput = (e) => (draft.note = e.target.value);
     $$("[data-type]", d).forEach((b) => (b.onclick = () => { if (draft.type !== b.dataset.type) { draft.type = b.dataset.type; draft.categoryId = draft.subId = null; draw(); } }));
-    $$("[data-cur]", d).forEach((b) => (b.onclick = () => { draft.currency = b.dataset.cur; draw(); }));
+    $$("[data-cur]", d).forEach((b) => (b.onclick = () => { draft.currency = b.dataset.cur; draft.manualBase = draft.manualRate = null; draw(); }));
     $$("[data-catpick]", d).forEach((b) => (b.onclick = () => { if (draft.categoryId !== b.dataset.catpick) { draft.categoryId = b.dataset.catpick; draft.subId = null; error = ""; draw(); } }));
     // Tapping the selected subcategory again clears it (it's optional).
     $$("[data-subpick]", d).forEach((b) => (b.onclick = () => { draft.subId = draft.subId === b.dataset.subpick ? null : b.dataset.subpick; draw(); }));
@@ -431,17 +504,58 @@ function openTxForm(t) {
     $$("[data-act=save]", d).forEach((b) => (b.onclick = save));
     $("[data-act=dup]", d) && ($("[data-act=dup]", d).onclick = () => { d.close(); openTxForm({ ...draft, amount: parseAmount(draft.amount), date: todayISO() }); });
     $("[data-act=del]", d) && ($("[data-act=del]", d).onclick = del);
+    drawFx();
   }
+
+  // Conversion preview under the amount, and the manual override.
+  function drawFx() {
+    const box = $("#fxbox", d); if (!box) return;
+    const B = S.baseCurrency, cur = draft.currency;
+    if (cur === B) { box.innerHTML = ""; return; }
+    const amt = parseAmount(draft.amount);
+    const market = FX.rate(cur, B, draft.date || todayISO());
+    if (draft.manualBase != null) {
+      const implied = () => { const mb = parseAmount(draft.manualBase); return amt > 0 && mb > 0 ? mb / amt : null; };
+      const hint = () => { const r = implied(); return r ? `Tipo resultante: ${fmtRate(cur, B, r)}${market ? ` · BCE: ${fmtRate(cur, B, market.rate)}` : ""}` : "Escribe lo que te cobró el banco o la tarjeta."; };
+      box.innerHTML = `<div class="fxbox">
+        <label class="lbl" for="f-base">Importe real en ${B}</label>
+        <input id="f-base" class="field" inputmode="decimal" autocomplete="off" value="${esc(draft.manualBase)}" placeholder="${amt > 0 && market ? num2(amt * market.rate) : "0,00"}">
+        <p class="hint" id="f-implied">${esc(hint())}</p>
+        <button type="button" class="linkbtn" data-act="fxauto">Usar el tipo del BCE</button></div>`;
+      $("#f-base", box).oninput = (e) => { draft.manualBase = e.target.value; $("#f-implied", box).textContent = hint(); };
+    } else if (draft.manualRate) {
+      box.innerHTML = `<div class="fxbox"><p class="fxline">Tipo manual: ${esc(fmtRate(cur, draft.manualRate.quote, draft.manualRate.rate))}</p>
+        <button type="button" class="linkbtn" data-act="fxauto">Usar el tipo del BCE</button></div>`;
+    } else {
+      box.innerHTML = `<div class="fxbox"><p class="fxline">${market
+        ? `${amt > 0 ? `<b>≈ ${fmtMoney(amt * market.rate, B)}</b><br>` : ""}${fmtRate(cur, B, market.rate)} <span class="mute">· BCE ${fmtDay(market.date)}</span>`
+        : `Sin tipo de cambio para esta fecha todavía; se calculará al conectarte.`}</p>
+        <button type="button" class="linkbtn" data-act="fxmanual">Ajustar a mano</button></div>`;
+    }
+    $("[data-act=fxauto]", box) && ($("[data-act=fxauto]", box).onclick = () => { draft.manualBase = draft.manualRate = null; drawFx(); });
+    $("[data-act=fxmanual]", box) && ($("[data-act=fxmanual]", box).onclick = () => {
+      draft.manualBase = amt > 0 && market ? num2(amt * market.rate) : ""; drawFx(); $("#f-base", box).focus(); $("#f-base", box).select();
+    });
+  }
+  const onFx = () => drawFx();
+  addEventListener("fx-updated", onFx);
+  d.addEventListener("close", () => removeEventListener("fx-updated", onFx), { once: true });
 
   async function save() {
     const amount = parseAmount(draft.amount);
-    error = !(amount > 0) ? "Escribe un importe mayor que cero." : !draft.date ? "Elige una fecha." : !draft.categoryId ? "Elige una categoría." : "";
+    let manualRate = null;
+    if (draft.currency !== S.baseCurrency) {
+      if (draft.manualBase != null) { const mb = parseAmount(draft.manualBase); if (mb > 0 && amount > 0) manualRate = { quote: S.baseCurrency, rate: mb / amount }; }
+      else if (draft.manualRate) manualRate = draft.manualRate;
+    }
+    error = !(amount > 0) ? "Escribe un importe mayor que cero." : !draft.date ? "Elige una fecha." : !draft.categoryId ? "Elige una categoría."
+      : draft.manualBase != null && !manualRate ? `Escribe el importe real en ${S.baseCurrency}, o usa el tipo del BCE.` : "";
     if (error) { const st = d.scrollTop; draw(); d.scrollTop = st; return; }
     const now = Date.now();
     const rec = {
       ...(isNew ? { id: uid(), createdAt: now } : t),
       type: draft.type, date: draft.date, amount: Math.round(amount * 100) / 100, currency: draft.currency,
-      categoryId: draft.categoryId, subId: draft.subId, note: draft.note.trim(), updatedAt: now,
+      categoryId: draft.categoryId, subId: draft.subId, note: draft.note.trim(), manualRate, updatedAt: now,
     };
     await DB.put("transactions", rec);
     if (S.lastCurrency !== rec.currency) { S.lastCurrency = rec.currency; saveSettings(); }
@@ -449,6 +563,7 @@ function openTxForm(t) {
     month = rec.date.slice(0, 7); // show the month where it landed
     toast(isNew ? (rec.type === "income" ? "Ingreso guardado" : "Gasto guardado") : "Cambios guardados");
     if (route() !== "entrada") location.hash = "#entrada"; else render();
+    if (await syncFx({ extraDate: rec.date })) render(); // e.g. an old date we had no rate for yet
   }
 
   async function del() {
@@ -492,6 +607,8 @@ async function start() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   addEventListener("hashchange", render);
   render();
+  // Fetch new exchange rates in the background; redraw when they arrive.
+  syncFx().then((changed) => changed && render());
 }
 start();
 
