@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "1.0.0-paso6.3";
+const APP_VERSION = "1.0.0-paso6.4";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -454,11 +454,11 @@ async function viewEntrada() {
 // Soft colour per parent category (classes in app.css); custom categories fall back to grey.
 const TINTED = new Set(["exp:vivienda", "exp:consumibles", "exp:f-b", "exp:transporte", "exp:salud", "exp:discrecionales", "exp:ocio",
   "exp:viajes", "exp:educacion", "exp:impuestos", "exp:regalos", "exp:otros", "inc:salario", "inc:alquiler", "inc:ingresos-financieros", "inc:otros"]);
-const tintClass = (id) => "tint " + (TINTED.has(id) ? "t-" + id.replace(":", "-") : "t-none");
+const tintClass = (id) => "tint " + (TINTED.has(id) ? "t-" + id.replace(":", "-") : id.startsWith("inc:") ? "t-inc-otros" : "t-none");
 
 function txRow(t, extra = "") {
   const B = S.baseCurrency;
-  return `<button class="txrow" data-tx="${esc(t.id)}">
+  return `<button class="txrow ${tintClass(t.categoryId)}" data-tx="${esc(t.id)}">
     <span class="txic ${tintClass(t.categoryId)}">${CAT_ICONS(t.categoryId)}</span>
     <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
       <span class="mute">${esc([extra, t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
