@@ -1,0 +1,36 @@
+# Finanzas
+
+App personal de gastos e ingresos (PWA). Funciona offline y guarda todos los datos **solo en el móvil** (IndexedDB). En este repo está solo el código, nunca tus datos.
+
+## Usarla
+
+1. Abre la URL de GitHub Pages en el móvil.
+2. iPhone: Compartir → *Añadir a pantalla de inicio*. Así iOS no borra los datos.
+3. Haz copias de vez en cuando: Ajustes → Exportar copia.
+
+## Archivos
+
+| Archivo | Qué hace |
+|---|---|
+| `index.html` | Página única |
+| `app.js` | Pantallas y lógica |
+| `db.js` | Base de datos local (esquema y copias de seguridad) |
+| `categories.js` | Categorías por defecto (solo se cargan la primera vez) |
+| `app.css` | Estilos (modo claro y oscuro) |
+| `sw.js` | Modo offline. **Sube `VERSION` en cada cambio** para que el móvil se actualice |
+
+## Moneda base
+
+Los importes se guardan siempre en su moneda original. La conversión a la moneda base (SGD, EUR…) se hace al mostrar, con el tipo de cambio de la fecha de cada movimiento. Por eso se puede cambiar la moneda base sin distorsionar el histórico.
+
+## Plan v1.0
+
+- [x] **Paso 1**: esqueleto PWA, base de datos local, ajustes de moneda, categorías editables, copia de seguridad JSON
+- [ ] **Paso 2**: Entrada: formulario de gastos e ingresos, lista, editar y borrar
+- [ ] **Paso 3**: Multimoneda: tipos de cambio del BCE (frankfurter.app) con corrección manual
+- [ ] **Paso 4**: Análisis: desglose por categoría, serie temporal, ingresos vs gastos
+- [ ] **Paso 5**: Presupuesto mensual por categoría, actual y futuro
+- [ ] **Paso 6**: Evaluación: on/off track, mayores desviaciones, gastos e ingresos inesperados
+- [ ] **Paso 7**: Exportar e importar CSV
+
+**v2.0:** patrimonio neto, inversiones y benchmark contra índices.
