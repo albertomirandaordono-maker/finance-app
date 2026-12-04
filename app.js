@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.6";
+const APP_VERSION = "2.0.0-paso2a.7";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -233,16 +233,16 @@ async function viewSettings() {
     <h3>Sonidos</h3>
     <div class="card">
       <div class="seg" role="tablist">${[[true, "Activados"], [false, "Desactivados"]].map(([v, l]) => `<button role="tab" data-sound="${v}" aria-selected="${(S.sound !== false) === v}">${l}</button>`).join("")}</div>
-      ${await (async () => { let h = ""; for (const [k, l, d] of [["expense", "Al crear un gasto", "Un «wah-wah-waaah» de decepción"], ["income", "Al crear un ingreso", "Un estadio celebrando un gol"]]) {
+      ${await (async () => { let h = ""; for (const [k, l, d] of [["expense", "Al crear un gasto", "Un «wah-wah-waaah» de decepción"], ["income", "Al crear un ingreso", "El modelo que elijas abajo"]]) {
         const own = await DB.get("meta", `sound-${k}`);
         h += `<div class="sndrow"><div><b>${l}</b><span class="mute small">${own ? `Tu audio: ${esc(own.name || "archivo")}` : d}</span></div>
           <div class="sndbtns"><button type="button" class="btn small" data-sndtest="${k}" data-nosnd>Probar</button>
           ${own ? `<button type="button" class="btn small" data-sndclear="${k}">Quitar el mío</button>` : `<button type="button" class="btn small" data-sndpick="${k}">Usar mi audio</button>`}</div></div>`; }
         return h; })()}
-      ${[["tab", "Al cambiar de pestaña", "Menú de abajo"], ["button", "Al pulsar un botón", "El resto de botones: un toque suave"]].map(([k, l, d]) => `<div class="sndrow"><div><b>${l}</b><span class="mute small">${d}</span></div>
+      ${[["income", "Modelo del ingreso", "Si no usas tu propio audio"], ["tab", "Al cambiar de pestaña", "Menú de abajo"], ["button", "Al pulsar un botón", "El resto de botones: un toque suave"]].map(([k, l, d]) => `<div class="sndrow"><div><b>${l}</b><span class="mute small">${d}</span></div>
         <div class="sndbtns"><select class="field small sndsel" data-sndkind="${k}" data-nosnd>${Sound.presets(k).map(([v, n]) => `<option value="${v}" ${Sound.chosen(k) === v ? "selected" : ""}>${n}</option>`).join("")}</select>
         <button type="button" class="btn small" data-sndprev="${k}" data-nosnd>Probar</button></div></div>`).join("")}
-      ${Sound.presets("tab").length ? `<p class="lbl">Escuchar todos</p><div class="sndall">${["tab", "button"].map((k) => Sound.presets(k).filter(([v]) => v !== "none").map(([v, n]) => `<button type="button" class="chip" data-sndone="${k}:${v}" data-nosnd>${k === "tab" ? "Pestaña" : "Botón"} · ${n}</button>`).join("")).join("")}</div>` : ""}
+      ${Sound.presets("tab").length ? `<p class="lbl">Escuchar todos</p><div class="sndall">${["income", "tab", "button"].map((k) => Sound.presets(k).filter(([v]) => v !== "none").map(([v, n]) => `<button type="button" class="chip" data-sndone="${k}:${v}" data-nosnd>${{ income: "Ingreso", tab: "Pestaña", button: "Botón" }[k]} · ${n}</button>`).join("")).join("")}</div>` : ""}
       ${Sound.canIgnoreSilent() ? `<label class="checkrow"><input type="checkbox" id="sndsilent" ${S.soundSilent ? "checked" : ""}><span>Sonar aunque el iPhone esté en silencio<span class="mute small">Si no, con el interruptor de silencio puesto no suena nada. Mientras suena, pausa la música que tengas puesta.</span></span></label>` : ""}
       <input type="file" id="sndfile" accept="audio/*" hidden>
       <p class="hint">Tu propio audio se guarda solo en este móvil (no va en la copia de seguridad); elige un clip corto.</p>
@@ -314,7 +314,7 @@ function applyTheme() {
 function bindSettings() {
   $$("[data-sound]").forEach((b) => (b.onclick = async () => { S.sound = b.dataset.sound === "true"; Sound.setEnabled(S.sound); await saveSettings(); if (S.sound) Sound.play("tab"); render(); }));
   $("#sndsilent") && ($("#sndsilent").onchange = async (e) => { S.soundSilent = e.target.checked; Sound.setIgnoreSilent(S.soundSilent); await saveSettings(); Sound.play("expense", true); });
-  $$("[data-sndkind]").forEach((s) => (s.onchange = async () => { const k = s.dataset.sndkind; Sound.choose(k, s.value); if (k === "tab") S.sndTab = s.value; else S.sndBtn = s.value; await saveSettings(); Sound.preview(k, s.value); }));
+  $$("[data-sndkind]").forEach((s) => (s.onchange = async () => { const k = s.dataset.sndkind; Sound.choose(k, s.value); if (k === "tab") S.sndTab = s.value; else if (k === "income") S.sndInc = s.value; else S.sndBtn = s.value; await saveSettings(); Sound.preview(k, s.value); }));
   $$("[data-sndprev]").forEach((b) => (b.onclick = () => Sound.preview(b.dataset.sndprev)));
   $$("[data-sndone]").forEach((b) => (b.onclick = () => { const [k, v] = b.dataset.sndone.split(":"); Sound.preview(k, v); }));
   $$("[data-sndtest]").forEach((b) => (b.onclick = () => Sound.play(b.dataset.sndtest, true)));
@@ -2687,7 +2687,7 @@ async function start() {
   try {
     await DB.open(); await seedIfNeeded(); await load(); applyTheme();
     Sound.setEnabled(S.sound !== false); Sound.setIgnoreSilent(!!S.soundSilent);
-    if (S.sndTab) Sound.choose("tab", S.sndTab); if (S.sndBtn) Sound.choose("button", S.sndBtn);
+    if (S.sndTab) Sound.choose("tab", S.sndTab); if (S.sndBtn) Sound.choose("button", S.sndBtn); if (S.sndInc) Sound.choose("income", S.sndInc);
     Promise.all(["expense", "income"].map(async (k) => [k, (await DB.get("meta", `sound-${k}`))?.blob])).then((l) => Sound.loadCustom(Object.fromEntries(l)));
   } catch (e) {
     $("#view").innerHTML = `<section class="view wrap"><h2>No se pueden guardar datos</h2><p class="sub">${esc(e.message)}</p><p>Si estás en modo privado, abre la app en una ventana normal.</p></section>`;

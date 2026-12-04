@@ -86,7 +86,9 @@ window.Sound = (() => {
   };
   const choice = { tab: "burbuja", button: "toque" };
   const preset = (kind, name) => { const c = ac(); if (!c) return; (PRESETS[kind][name || choice[kind]] || PRESETS[kind][choice[kind]])[1](c, c.currentTime + 0.005); };
-  const tab = () => preset("tab"), button = () => preset("button");
+  PRESETS.income = { gol: ["Gol en el estadio", () => goal()], organo: ["Órgano de pabellón", () => organ()] };
+  choice.income = "gol";
+  const tab = () => preset("tab"), button = () => preset("button"), income = () => preset("income");
 
   // Three falling "wah"s and a long sagging one, through a mouth-like filter that opens and closes.
   function expense() {
@@ -110,7 +112,33 @@ window.Sound = (() => {
   }
 
   // A crowd that erupts, holds and fades, a couple of air horns and some whistles.
-  function income() {
+  // Arena organ: an original rising fanfare (fast pickup notes, a jump, a held major chord), on a drawbar-organ
+  // sound (fundamental + octave + fifth + two octaves) with a little rotating-speaker wobble and a room echo.
+  function organ() {
+    const c = ac(); if (!c) return; const t0 = c.currentTime + 0.03;
+    const out = c.createGain(); out.gain.value = 0.55;
+    const delay = c.createDelay(), fb = c.createGain(), wet = c.createGain();
+    delay.delayTime.value = 0.11; fb.gain.value = 0.28; wet.gain.value = 0.25;
+    out.connect(master); out.connect(delay); delay.connect(fb).connect(delay); delay.connect(wet).connect(master);
+    const wob = c.createOscillator(), wg = c.createGain(); wob.frequency.value = 6.5; wg.gain.value = 3; wob.connect(wg); wob.start(t0); wob.stop(t0 + 2.6);
+    const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
+    const note = (n, at, dur, vol = 0.16) => {
+      const t = t0 + at, g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.012);
+      g.gain.setValueAtTime(vol, t + dur - 0.03); g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.04);
+      [[1, 1], [2, 0.55], [3, 0.35], [4, 0.25]].forEach(([h, a]) => {
+        const o = c.createOscillator(), og = c.createGain(); o.type = "sine"; o.frequency.value = midi(n) * h; og.gain.value = a;
+        wg.connect(o.detune); o.connect(og).connect(g); o.start(t); o.stop(t + dur + 0.06);
+      });
+      g.connect(out);
+    };
+    // F major: three quick pickups, step up, a jump to the top and a held chord.
+    const s = 0.105;
+    [[65, 0], [65, 1], [65, 2], [69, 3], [72, 4.2], [70, 5.4]].forEach(([n, i]) => note(n, i * s, s * 0.85));
+    [[77, 6.6, 9], [72, 6.6, 9, 0.1], [69, 6.6, 9, 0.09], [65, 6.6, 9, 0.09]].forEach(([n, i, len, v]) => note(n, i * s, s * len, v));
+  }
+
+  function goal() {
     const c = ac(); if (!c) return; const t = c.currentTime + 0.02, len = 3.2;
     const nb = noiseBuffer(c, len + 0.2);
     // Crowd: bands of noise with a slow "chanting" wobble.
