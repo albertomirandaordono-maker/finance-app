@@ -51,26 +51,40 @@ window.Sound = (() => {
     env(g, t, [[0.003, vol], [dur, 0.0001]]);
     s.connect(f).connect(g).connect(master); s.start(t); s.stop(t + dur + 0.02);
   }
+  // A soft "felt more than heard" tap: a low tone or a puff of noise, through a gentle low-pass so it never clicks.
+  function soft(c, t, { f0, f1 = f0, dur, vol, at = 0.006, cut = 1200 }) {
+    const o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.9);
+    f.type = "lowpass"; f.frequency.value = cut; f.Q.value = 0.5;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + at); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(f).connect(g).connect(master); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function puff(c, t, { fq, f1 = fq, dur, vol }) {
+    if (!shortNoise) shortNoise = noiseBuffer(c, 0.3);
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = shortNoise; f.type = "lowpass"; f.Q.value = 0.6;
+    f.frequency.setValueAtTime(fq, t); if (f1 !== fq) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f).connect(g).connect(master); s.start(t); s.stop(t + dur + 0.02);
+  }
   // Models to choose from in Settings: [name, function]. "none" = silence.
   const PRESETS = {
     tab: {
-      suave: ["Clic suave", (c, t) => blip(c, t, { f0: 1500, f1: 900, dur: 0.06, vol: 0.3 })],
-      burbuja: ["Burbuja", (c, t) => blip(c, t, { f0: 380, f1: 1150, dur: 0.09, vol: 0.35, at: 0.01 })],
-      cristal: ["Cristal", (c, t) => { blip(c, t, { f0: 1760, dur: 0.35, vol: 0.14 }); blip(c, t, { f0: 2637, dur: 0.25, vol: 0.09 }); }],
-      madera: ["Madera", (c, t) => { hit(c, t, { fq: 900, q: 5, dur: 0.05, vol: 0.6 }); blip(c, t, { f0: 420, f1: 380, dur: 0.05, vol: 0.25 }); }],
-      deslizar: ["Deslizar", (c, t) => hit(c, t, { fq: 500, f1: 2600, q: 2, dur: 0.14, vol: 1.3 })],
+      // A very quiet, rounded bubble: short rise, soft edges.
+      burbuja: ["Burbuja", (c, t) => soft(c, t, { f0: 420, f1: 820, dur: 0.075, vol: 0.13, at: 0.012, cut: 1800 })],
       none: ["Sin sonido", () => {}],
     },
     button: {
-      tic: ["Tic", (c, t) => { blip(c, t, { type: "triangle", f0: 2100, dur: 0.022, vol: 0.3, at: 0.001 }); }],
-      pop: ["Pop", (c, t) => blip(c, t, { f0: 720, f1: 340, dur: 0.06, vol: 0.35, at: 0.003 })],
-      tecla: ["Tecla", (c, t) => { hit(c, t, { fq: 3200, dur: 0.025, vol: 0.35, filter: "highpass" }); blip(c, t, { f0: 190, dur: 0.02, vol: 0.2, at: 0.001 }); }],
-      gota: ["Gota", (c, t) => blip(c, t, { f0: 1300, f1: 480, dur: 0.1, vol: 0.28, at: 0.003 })],
-      suave: ["Clic suave", (c, t) => blip(c, t, { f0: 1000, f1: 700, dur: 0.045, vol: 0.22 })],
+      // Like a fingertip on someone's shoulder: low, short, muffled.
+      toque: ["Toque", (c, t) => soft(c, t, { f0: 230, f1: 150, dur: 0.05, vol: 0.22, at: 0.004, cut: 700 })],
+      yema: ["Yema", (c, t) => { puff(c, t, { fq: 450, dur: 0.035, vol: 0.32 }); soft(c, t, { f0: 160, dur: 0.035, vol: 0.12, cut: 500 }); }],
+      roce: ["Roce", (c, t) => puff(c, t, { fq: 1100, f1: 300, dur: 0.06, vol: 0.4 })],
+      pulso: ["Pulso", (c, t) => soft(c, t, { f0: 140, f1: 120, dur: 0.07, vol: 0.28, at: 0.01, cut: 400 })],
+      doble: ["Doble toque", (c, t) => { soft(c, t, { f0: 240, f1: 170, dur: 0.04, vol: 0.16, at: 0.003, cut: 700 }); soft(c, t + 0.085, { f0: 220, f1: 160, dur: 0.04, vol: 0.12, at: 0.003, cut: 700 }); }],
       none: ["Sin sonido", () => {}],
     },
   };
-  const choice = { tab: "burbuja", button: "tic" };
+  const choice = { tab: "burbuja", button: "toque" };
   const preset = (kind, name) => { const c = ac(); if (!c) return; (PRESETS[kind][name || choice[kind]] || PRESETS[kind][choice[kind]])[1](c, c.currentTime + 0.005); };
   const tab = () => preset("tab"), button = () => preset("button");
 

@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.5";
+const APP_VERSION = "2.0.0-paso2a.6";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -239,7 +239,7 @@ async function viewSettings() {
           <div class="sndbtns"><button type="button" class="btn small" data-sndtest="${k}" data-nosnd>Probar</button>
           ${own ? `<button type="button" class="btn small" data-sndclear="${k}">Quitar el mío</button>` : `<button type="button" class="btn small" data-sndpick="${k}">Usar mi audio</button>`}</div></div>`; }
         return h; })()}
-      ${[["tab", "Al cambiar de pestaña", "Menú de abajo"], ["button", "Al pulsar un botón", "El resto de botones"]].map(([k, l, d]) => `<div class="sndrow"><div><b>${l}</b><span class="mute small">${d}</span></div>
+      ${[["tab", "Al cambiar de pestaña", "Menú de abajo"], ["button", "Al pulsar un botón", "El resto de botones: un toque suave"]].map(([k, l, d]) => `<div class="sndrow"><div><b>${l}</b><span class="mute small">${d}</span></div>
         <div class="sndbtns"><select class="field small sndsel" data-sndkind="${k}" data-nosnd>${Sound.presets(k).map(([v, n]) => `<option value="${v}" ${Sound.chosen(k) === v ? "selected" : ""}>${n}</option>`).join("")}</select>
         <button type="button" class="btn small" data-sndprev="${k}" data-nosnd>Probar</button></div></div>`).join("")}
       ${Sound.presets("tab").length ? `<p class="lbl">Escuchar todos</p><div class="sndall">${["tab", "button"].map((k) => Sound.presets(k).filter(([v]) => v !== "none").map(([v, n]) => `<button type="button" class="chip" data-sndone="${k}:${v}" data-nosnd>${k === "tab" ? "Pestaña" : "Botón"} · ${n}</button>`).join("")).join("")}</div>` : ""}
