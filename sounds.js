@@ -1,4 +1,5 @@
-// App sounds, made with the Web Audio API (no audio files): a short tick when changing tab,
+// App sounds, made with the Web Audio API (no audio files): a short sound when changing tab and when tapping
+// a button (several models to choose from in Settings),
 // a comic "wah-wah-waaah" letdown for a new expense and a stadium goal roar for a new income.
 // The expense and income sounds can be replaced by an audio file of your own (kept on this device, in "meta").
 // iPhone: sounds follow the silent switch; the audio engine starts on the first tap.
@@ -34,13 +35,44 @@ window.Sound = (() => {
   }
   const env = (g, t, pts) => { g.gain.setValueAtTime(0.0001, t); pts.forEach(([dt, v]) => g.gain.linearRampToValueAtTime(v, t + dt)); };
 
-  function tab() {
-    const c = ac(); if (!c) return; const t = c.currentTime;
+  // Short sounds: a tone that glides from f0 to f1, and a burst of filtered noise.
+  function blip(c, t, { type = "sine", f0, f1 = f0, dur, vol, at = 0.004 }) {
     const o = c.createOscillator(), g = c.createGain();
-    o.type = "sine"; o.frequency.setValueAtTime(1500, t); o.frequency.exponentialRampToValueAtTime(900, t + 0.05);
-    env(g, t, [[0.004, 0.12], [0.06, 0.0001]]);
-    o.connect(g).connect(master); o.start(t); o.stop(t + 0.08);
+    o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.8);
+    env(g, t, [[at, vol], [dur, 0.0001]]);
+    o.connect(g).connect(master); o.start(t); o.stop(t + dur + 0.02);
   }
+  let shortNoise = null;
+  function hit(c, t, { fq, f1 = fq, q = 1, dur, vol, filter = "bandpass" }) {
+    if (!shortNoise) shortNoise = noiseBuffer(c, 0.3);
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = shortNoise; f.type = filter; f.Q.value = q;
+    f.frequency.setValueAtTime(fq, t); if (f1 !== fq) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    env(g, t, [[0.003, vol], [dur, 0.0001]]);
+    s.connect(f).connect(g).connect(master); s.start(t); s.stop(t + dur + 0.02);
+  }
+  // Models to choose from in Settings: [name, function]. "none" = silence.
+  const PRESETS = {
+    tab: {
+      suave: ["Clic suave", (c, t) => blip(c, t, { f0: 1500, f1: 900, dur: 0.06, vol: 0.3 })],
+      burbuja: ["Burbuja", (c, t) => blip(c, t, { f0: 380, f1: 1150, dur: 0.09, vol: 0.35, at: 0.01 })],
+      cristal: ["Cristal", (c, t) => { blip(c, t, { f0: 1760, dur: 0.35, vol: 0.14 }); blip(c, t, { f0: 2637, dur: 0.25, vol: 0.09 }); }],
+      madera: ["Madera", (c, t) => { hit(c, t, { fq: 900, q: 5, dur: 0.05, vol: 0.6 }); blip(c, t, { f0: 420, f1: 380, dur: 0.05, vol: 0.25 }); }],
+      deslizar: ["Deslizar", (c, t) => hit(c, t, { fq: 500, f1: 2600, q: 2, dur: 0.14, vol: 1.3 })],
+      none: ["Sin sonido", () => {}],
+    },
+    button: {
+      tic: ["Tic", (c, t) => { blip(c, t, { type: "triangle", f0: 2100, dur: 0.022, vol: 0.3, at: 0.001 }); }],
+      pop: ["Pop", (c, t) => blip(c, t, { f0: 720, f1: 340, dur: 0.06, vol: 0.35, at: 0.003 })],
+      tecla: ["Tecla", (c, t) => { hit(c, t, { fq: 3200, dur: 0.025, vol: 0.35, filter: "highpass" }); blip(c, t, { f0: 190, dur: 0.02, vol: 0.2, at: 0.001 }); }],
+      gota: ["Gota", (c, t) => blip(c, t, { f0: 1300, f1: 480, dur: 0.1, vol: 0.28, at: 0.003 })],
+      suave: ["Clic suave", (c, t) => blip(c, t, { f0: 1000, f1: 700, dur: 0.045, vol: 0.22 })],
+      none: ["Sin sonido", () => {}],
+    },
+  };
+  const choice = { tab: "burbuja", button: "tic" };
+  const preset = (kind, name) => { const c = ac(); if (!c) return; (PRESETS[kind][name || choice[kind]] || PRESETS[kind][choice[kind]])[1](c, c.currentTime + 0.005); };
+  const tab = () => preset("tab"), button = () => preset("button");
 
   // Three falling "wah"s and a long sagging one, through a mouth-like filter that opens and closes.
   function expense() {
@@ -104,6 +136,11 @@ window.Sound = (() => {
 
   return {
     setEnabled(v) { enabled = !!v; },
+    presets: (kind) => Object.entries(PRESETS[kind]).map(([k, [name]]) => [k, name]),
+    choose(kind, name) { if (PRESETS[kind][name]) choice[kind] = name; },
+    chosen: (kind) => choice[kind],
+    // Try a model without choosing it (Settings).
+    preview(kind, name) { try { const c = ac(); if (!c) return; const go = () => preset(kind, name); c.state === "running" ? go() : c.resume().then(go).catch(() => {}); } catch { /* ignore */ } },
     setIgnoreSilent,
     canIgnoreSilent: () => !!navigator.audioSession,
     get enabled() { return enabled; },
@@ -114,7 +151,7 @@ window.Sound = (() => {
     play(type, force) {
       if (!enabled && !force) return;
       try {
-        const go = () => (custom[type] ? playBuffer(custom[type]) : ({ tab, expense, income })[type]?.());
+        const go = () => (custom[type] ? playBuffer(custom[type]) : ({ tab, button, expense, income })[type]?.());
         const c = ac(); if (!c) return;
         if (c.state === "running") go(); else c.resume().then(go).catch(() => {});
       } catch { /* sound is never essential */ }

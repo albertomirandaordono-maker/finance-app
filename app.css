@@ -469,4 +469,7 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .sndrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .sndrow>div:first-child{display:flex;flex-direction:column;min-width:0}
 .sndbtns{display:flex;gap:6px;flex:none}
+.sndsel{width:auto;max-width:130px;padding:7px 8px}
+.sndall{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:6px}
+.sndall .chip{font-size:13px}
 .btn.small{padding:7px 11px;font-size:14px;min-height:0;width:auto}
