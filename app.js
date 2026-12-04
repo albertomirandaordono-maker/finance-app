@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.3";
+const APP_VERSION = "2.0.0-paso2a.4";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -239,8 +239,9 @@ async function viewSettings() {
           <div class="sndbtns"><button type="button" class="btn small" data-sndtest="${k}">Probar</button>
           ${own ? `<button type="button" class="btn small" data-sndclear="${k}">Quitar el mío</button>` : `<button type="button" class="btn small" data-sndpick="${k}">Usar mi audio</button>`}</div></div>`; }
         return h; })()}
+      ${Sound.canIgnoreSilent() ? `<label class="checkrow"><input type="checkbox" id="sndsilent" ${S.soundSilent ? "checked" : ""}><span>Sonar aunque el iPhone esté en silencio<span class="mute small">Si no, con el interruptor de silencio puesto no suena nada. Mientras suena, pausa la música que tengas puesta.</span></span></label>` : ""}
       <input type="file" id="sndfile" accept="audio/*" hidden>
-      <p class="hint">Al cambiar de pestaña suena un clic suave. En iPhone los sonidos respetan el botón de silencio. Tu propio audio se guarda solo en este móvil (no va en la copia de seguridad); elige un clip corto.</p>
+      <p class="hint">Al cambiar de pestaña suena un clic suave. Tu propio audio se guarda solo en este móvil (no va en la copia de seguridad); elige un clip corto.</p>
     </div>
 
     <h3>Moneda base</h3>
@@ -308,6 +309,7 @@ function applyTheme() {
 
 function bindSettings() {
   $$("[data-sound]").forEach((b) => (b.onclick = async () => { S.sound = b.dataset.sound === "true"; Sound.setEnabled(S.sound); await saveSettings(); if (S.sound) Sound.play("tab"); render(); }));
+  $("#sndsilent") && ($("#sndsilent").onchange = async (e) => { S.soundSilent = e.target.checked; Sound.setIgnoreSilent(S.soundSilent); await saveSettings(); Sound.play("expense", true); });
   $$("[data-sndtest]").forEach((b) => (b.onclick = () => Sound.play(b.dataset.sndtest, true)));
   let sndFor = null;
   $$("[data-sndpick]").forEach((b) => (b.onclick = () => { sndFor = b.dataset.sndpick; $("#sndfile").click(); }));
@@ -2671,7 +2673,7 @@ async function start() {
   $$("#tabs a, #gear").forEach((a) => a.addEventListener("click", () => { if (a.getAttribute("aria-current") !== "page") Sound.play("tab"); }));
   try {
     await DB.open(); await seedIfNeeded(); await load(); applyTheme();
-    Sound.setEnabled(S.sound !== false);
+    Sound.setEnabled(S.sound !== false); Sound.setIgnoreSilent(!!S.soundSilent);
     Promise.all(["expense", "income"].map(async (k) => [k, (await DB.get("meta", `sound-${k}`))?.blob])).then((l) => Sound.loadCustom(Object.fromEntries(l)));
   } catch (e) {
     $("#view").innerHTML = `<section class="view wrap"><h2>No se pueden guardar datos</h2><p class="sub">${esc(e.message)}</p><p>Si estás en modo privado, abre la app en una ventana normal.</p></section>`;

@@ -13,8 +13,19 @@ window.Sound = (() => {
     if (ctx.state === "suspended") { try { ctx.resume().catch(() => {}); } catch { /* not resumable yet */ } }
     return ctx;
   }
-  // iOS only allows audio to start inside a user gesture.
-  addEventListener("pointerdown", () => { if (enabled) ac(); }, { capture: true, passive: true });
+  // iOS only lets audio start inside a real tap (touchend/click, not touchstart), and the first sound must be
+  // played right then: a silent one unlocks the audio engine for later sounds (e.g. after saving to the database).
+  let unlocked = false;
+  function unlock() {
+    if (!enabled) return; const c = ac(); if (!c) return;
+    if (!unlocked || c.state !== "running") {
+      try { const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, 22050); s.connect(c.destination); s.start(0); unlocked = true; } catch { /* try on the next tap */ }
+    }
+  }
+  ["touchend", "click", "keydown", "pointerdown"].forEach((ev) => addEventListener(ev, unlock, { capture: true, passive: true }));
+  // iPhone (Safari 17+): "playback" also sounds with the silent switch on (and pauses other audio while it plays);
+  // "auto" follows the switch.
+  function setIgnoreSilent(v) { try { if (navigator.audioSession) navigator.audioSession.type = v ? "playback" : "auto"; } catch { /* not supported */ } }
 
   function noiseBuffer(c, secs) {
     const b = c.createBuffer(1, Math.ceil(c.sampleRate * secs), c.sampleRate), d = b.getChannelData(0);
@@ -93,6 +104,8 @@ window.Sound = (() => {
 
   return {
     setEnabled(v) { enabled = !!v; },
+    setIgnoreSilent,
+    canIgnoreSilent: () => !!navigator.audioSession,
     get enabled() { return enabled; },
     // Load the user's own sounds (Blobs) at start; bad files are ignored.
     async loadCustom(map) { for (const [k, blob] of Object.entries(map)) { try { custom[k] = blob ? await decode(blob) : null; } catch { custom[k] = null; } } },
@@ -101,8 +114,9 @@ window.Sound = (() => {
     play(type, force) {
       if (!enabled && !force) return;
       try {
-        if (custom[type]) return playBuffer(custom[type]);
-        ({ tab, expense, income })[type]?.();
+        const go = () => (custom[type] ? playBuffer(custom[type]) : ({ tab, expense, income })[type]?.());
+        const c = ac(); if (!c) return;
+        if (c.state === "running") go(); else c.resume().then(go).catch(() => {});
       } catch { /* sound is never essential */ }
     },
   };
