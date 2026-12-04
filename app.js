@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.2";
+const APP_VERSION = "2.0.0-paso2a.3";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -104,7 +104,7 @@ async function confirmBox(title, ok = "Confirmar", danger = false) {
 }
 
 /* ---------- state ---------- */
-const DEFAULT_SETTINGS = { key: "settings", baseCurrency: "SGD", currencies: ["SGD", "EUR"], theme: "light" };
+const DEFAULT_SETTINGS = { key: "settings", baseCurrency: "SGD", currencies: ["SGD", "EUR"], theme: "light", sound: true };
 let S = { ...DEFAULT_SETTINGS };
 let CATS = [];
 
@@ -230,6 +230,19 @@ async function viewSettings() {
       ${[["light", "Claro"], ["dark", "Oscuro"], ["auto", "Automático"]].map(([k, l]) => `<button role="tab" data-theme-pick="${k}" aria-selected="${(S.theme || "light") === k}">${l}</button>`).join("")}
     </div>
 
+    <h3>Sonidos</h3>
+    <div class="card">
+      <div class="seg" role="tablist">${[[true, "Activados"], [false, "Desactivados"]].map(([v, l]) => `<button role="tab" data-sound="${v}" aria-selected="${(S.sound !== false) === v}">${l}</button>`).join("")}</div>
+      ${await (async () => { let h = ""; for (const [k, l, d] of [["expense", "Al crear un gasto", "Un «wah-wah-waaah» de decepción"], ["income", "Al crear un ingreso", "Un estadio celebrando un gol"]]) {
+        const own = await DB.get("meta", `sound-${k}`);
+        h += `<div class="sndrow"><div><b>${l}</b><span class="mute small">${own ? `Tu audio: ${esc(own.name || "archivo")}` : d}</span></div>
+          <div class="sndbtns"><button type="button" class="btn small" data-sndtest="${k}">Probar</button>
+          ${own ? `<button type="button" class="btn small" data-sndclear="${k}">Quitar el mío</button>` : `<button type="button" class="btn small" data-sndpick="${k}">Usar mi audio</button>`}</div></div>`; }
+        return h; })()}
+      <input type="file" id="sndfile" accept="audio/*" hidden>
+      <p class="hint">Al cambiar de pestaña suena un clic suave. En iPhone los sonidos respetan el botón de silencio. Tu propio audio se guarda solo en este móvil (no va en la copia de seguridad); elige un clip corto.</p>
+    </div>
+
     <h3>Moneda base</h3>
     <div class="card">
       <label class="lbl" for="base">Los totales, presupuestos y gráficas se muestran en esta moneda.</label>
@@ -294,6 +307,18 @@ function applyTheme() {
 }
 
 function bindSettings() {
+  $$("[data-sound]").forEach((b) => (b.onclick = async () => { S.sound = b.dataset.sound === "true"; Sound.setEnabled(S.sound); await saveSettings(); if (S.sound) Sound.play("tab"); render(); }));
+  $$("[data-sndtest]").forEach((b) => (b.onclick = () => Sound.play(b.dataset.sndtest, true)));
+  let sndFor = null;
+  $$("[data-sndpick]").forEach((b) => (b.onclick = () => { sndFor = b.dataset.sndpick; $("#sndfile").click(); }));
+  $("#sndfile").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f || !sndFor) return;
+    if (f.size > 3e6) { toast("Elige un audio de menos de 3 MB"); return; }
+    try { await Sound.setCustom(sndFor, f); } catch { toast("No se pudo leer ese audio"); return; }
+    await DB.put("meta", { key: `sound-${sndFor}`, blob: f, name: f.name });
+    Sound.play(sndFor, true); render();
+  };
+  $$("[data-sndclear]").forEach((b) => (b.onclick = async () => { await DB.del("meta", `sound-${b.dataset.sndclear}`); await Sound.setCustom(b.dataset.sndclear, null); render(); }));
   $$("[data-theme-pick]").forEach((b) => (b.onclick = async () => { S.theme = b.dataset.themePick; await saveSettings(); applyTheme(); render(); }));
   $("#base").onchange = async (e) => {
     S.baseCurrency = e.target.value;
@@ -352,6 +377,8 @@ function bindSettings() {
 
 async function exportBackup() {
   const data = await DB.dump();
+  // Your own sound files stay on this device: they are audio, not JSON.
+  if (data.meta) data.meta = data.meta.filter((m) => !String(m.key).startsWith("sound-"));
   const name = `finanzas-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data, null, 1)], name, { type: "application/json" });
   // On phones, the share sheet is the easiest way to get the file to a computer (AirDrop, mail, Drive…).
@@ -725,6 +752,7 @@ function openTxForm(t) {
     month = rec.date.slice(0, 7); // show the month where it landed
     toast(isNew ? (rec.type === "income" ? "Ingreso guardado" : "Gasto guardado") : "Cambios guardados");
     render();
+    if (isNew) Sound.play(rec.type);
     if (isNew) saveAnimation(rec.type, `${rec.type === "income" ? "+" : "−"}${fmtMoney(rec.amount, rec.currency)}`);
     if (await syncFx({ extraDate: rec.date })) render(); // e.g. an old date we had no rate for yet
   }
@@ -2639,8 +2667,12 @@ async function start() {
   $("#tabs").innerHTML = TABS.map(([k, label]) => `<a href="#${k}" data-r="${k}">${I[k]}<span>${label}</span></a>`).join("");
   $("#gear").innerHTML = I.gear;
   $("#curbtn").onclick = cycleBase;
+  // Tick when moving to another tab (not when tapping the one already open).
+  $$("#tabs a, #gear").forEach((a) => a.addEventListener("click", () => { if (a.getAttribute("aria-current") !== "page") Sound.play("tab"); }));
   try {
     await DB.open(); await seedIfNeeded(); await load(); applyTheme();
+    Sound.setEnabled(S.sound !== false);
+    Promise.all(["expense", "income"].map(async (k) => [k, (await DB.get("meta", `sound-${k}`))?.blob])).then((l) => Sound.loadCustom(Object.fromEntries(l)));
   } catch (e) {
     $("#view").innerHTML = `<section class="view wrap"><h2>No se pueden guardar datos</h2><p class="sub">${esc(e.message)}</p><p>Si estás en modo privado, abre la app en una ventana normal.</p></section>`;
     return;

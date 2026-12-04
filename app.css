@@ -464,3 +464,9 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .sa-ico{font-size:30px}
 .sa-conf{position:absolute;left:50%;top:50%;width:9px;height:13px;margin:-6px 0 0 -4px;border-radius:2px}
 .sa-coin{position:absolute;left:50%;top:50%;font-size:26px;margin:-14px 0 0 -14px}
+
+/* sonidos */
+.sndrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sndrow>div:first-child{display:flex;flex-direction:column;min-width:0}
+.sndbtns{display:flex;gap:6px;flex:none}
+.btn.small{padding:7px 11px;font-size:14px;min-height:0;width:auto}
