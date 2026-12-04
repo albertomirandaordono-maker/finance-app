@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.1";
+const APP_VERSION = "2.0.0-paso2a.2";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -23,6 +23,55 @@ function toast(msg, action) {
   t.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), action ? 5000 : 2400);
 }
+// Animation after creating a movement: an expense shakes and its coins fall away; an income pops with confetti.
+// Drawn on top of everything and ignores taps; with "reduce motion" it is just a short fade.
+function saveAnimation(type, text) {
+  const inc = type === "income", reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const box = document.createElement("div");
+  box.className = `saveanim ${inc ? "inc" : "exp"}`; box.setAttribute("aria-hidden", "true");
+  box.innerHTML = `<div class="sa-amt"><span class="sa-ico">${inc ? "🎉" : "💸"}</span>${esc(text)}</div>`;
+  document.body.append(box);
+  const amt = box.firstChild;
+  const done = (a) => a.finished.catch(() => {});
+  const all = [];
+  if (reduce) {
+    all.push(amt.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: 1200, fill: "forwards" }));
+  } else if (inc) {
+    all.push(amt.animate([{ transform: "scale(.3)", opacity: 0 }, { transform: "scale(1.18)", opacity: 1, offset: 0.18 }, { transform: "scale(1)", offset: 0.3 },
+      { transform: "scale(1)", opacity: 1, offset: 0.8 }, { transform: "translateY(-30px) scale(.95)", opacity: 0 }], { duration: 1700, easing: "ease-out", fill: "forwards" }));
+    const colors = ["#0f8a5f", "#2fbf86", "#f2b705", "#e8613c", "#3b82f6", "#a855f7", "#ec4899"];
+    for (let i = 0; i < 46; i++) {
+      const c = document.createElement("i"); c.className = "sa-conf";
+      c.style.background = colors[i % colors.length];
+      if (i % 3 === 0) c.style.borderRadius = "50%";
+      box.append(c);
+      const ang = -Math.PI / 2 + (Math.random() - 0.5) * 2.4, v = 160 + Math.random() * 190;
+      const dx = Math.cos(ang) * v, dy = Math.sin(ang) * v, fall = 260 + Math.random() * 220, rot = (Math.random() - 0.5) * 1080;
+      all.push(c.animate([
+        { transform: "translate(0,0) rotate(0)", opacity: 1 },
+        { transform: `translate(${dx}px,${dy}px) rotate(${rot / 2}deg)`, opacity: 1, offset: 0.35, easing: "ease-in" },
+        { transform: `translate(${dx * 1.3}px,${dy + fall}px) rotate(${rot}deg)`, opacity: 0 },
+      ], { duration: 1400 + Math.random() * 500, delay: 60 + Math.random() * 120, easing: "cubic-bezier(.2,.7,.4,1)", fill: "backwards" }));
+    }
+  } else {
+    all.push(amt.animate([{ transform: "translateY(-12px) scale(.9)", opacity: 0 }, { transform: "none", opacity: 1, offset: 0.12 },
+      { transform: "translateX(-10px) rotate(-2deg)", offset: 0.2 }, { transform: "translateX(9px) rotate(2deg)", offset: 0.28 },
+      { transform: "translateX(-6px) rotate(-1deg)", offset: 0.36 }, { transform: "translateX(3px)", offset: 0.43 }, { transform: "none", opacity: 1, offset: 0.62 },
+      { transform: "translateY(140px) rotate(6deg) scale(.85)", opacity: 0 }], { duration: 1800, easing: "ease-in-out", fill: "forwards" }));
+    for (let i = 0; i < 9; i++) {
+      const c = document.createElement("span"); c.className = "sa-coin"; c.textContent = i % 3 ? "🪙" : "💸";
+      box.append(c);
+      const dx = (Math.random() - 0.5) * 180, fall = 320 + Math.random() * 220, rot = (Math.random() - 0.5) * 420;
+      all.push(c.animate([
+        { transform: "translate(0,0) rotate(0)", opacity: 0 },
+        { transform: `translate(${dx * 0.2}px,-14px) rotate(${rot * 0.1}deg)`, opacity: 1, offset: 0.15 },
+        { transform: `translate(${dx}px,${fall}px) rotate(${rot}deg)`, opacity: 0 },
+      ], { duration: 1100 + Math.random() * 400, delay: 380 + i * 55, easing: "cubic-bezier(.5,0,.9,.6)", fill: "backwards" }));
+    }
+  }
+  Promise.all(all.map(done)).then(() => box.remove());
+}
+
 // Bottom sheet with a list of actions. Resolves with the chosen key, or null.
 function sheet(title, actions) {
   return new Promise((resolve) => {
@@ -676,6 +725,7 @@ function openTxForm(t) {
     month = rec.date.slice(0, 7); // show the month where it landed
     toast(isNew ? (rec.type === "income" ? "Ingreso guardado" : "Gasto guardado") : "Cambios guardados");
     render();
+    if (isNew) saveAnimation(rec.type, `${rec.type === "income" ? "+" : "−"}${fmtMoney(rec.amount, rec.currency)}`);
     if (await syncFx({ extraDate: rec.date })) render(); // e.g. an old date we had no rate for yet
   }
 
