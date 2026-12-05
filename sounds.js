@@ -282,6 +282,7 @@ window.Sound = (() => {
     hasCustom: (type) => !!custom[type],
     play(type, force) {
       if (!enabled && !force) return;
+      if (type === "salary" && !custom.salary) type = "income"; // no own payroll sound: the usual income one
       try {
         const go = () => (custom[type] ? playBuffer(custom[type]) : ({ tab, button, expense, income, housing })[type]?.());
         const c = ac(); if (!c) return;
