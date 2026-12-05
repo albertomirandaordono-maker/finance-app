@@ -184,6 +184,29 @@ window.Sound = (() => {
   function playBuffer(buf) {
     const c = ac(); if (!c) return; const s = c.createBufferSource(); s.buffer = buf; s.connect(master); s.start();
   }
+  // Mono samples → short WAV clip: silence trimmed at both ends, at most `max` s, 32 kHz 16-bit.
+  function toClip(mono, rate, max) {
+      const n = mono.length;
+      let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(mono[i]));
+      if (!(peak > 0.001)) throw new Error("El archivo no tiene sonido");
+      const thr = peak * 0.04, pad = Math.round(rate * 0.04);
+      let a = 0, b = n - 1; while (a < n && Math.abs(mono[a]) < thr) a++; while (b > a && Math.abs(mono[b]) < thr) b--;
+      a = Math.max(0, a - pad); b = Math.min(n, b + pad, a + Math.round(rate * max));
+      const outRate = 32000, len = Math.max(1, Math.round(((b - a) / rate) * outRate));
+      // Resample with linear interpolation, with a short fade in/out so it never clicks.
+      const out = new Int16Array(len), fade = Math.round(outRate * 0.01);
+      for (let i = 0; i < len; i++) {
+        const x = a + (i * rate) / outRate, j = Math.floor(x), f = x - j, v = (mono[j] || 0) * (1 - f) + (mono[j + 1] || 0) * f;
+        const g = Math.min(1, i / fade, (len - 1 - i) / fade);
+        out[i] = Math.max(-32767, Math.min(32767, Math.round(v * g * 32767)));
+      }
+      const head = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, k) => head.setUint8(o + k, c.charCodeAt(0)));
+      w(0, "RIFF"); head.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt "); head.setUint32(16, 16, true);
+      head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, outRate, true); head.setUint32(28, outRate * 2, true);
+      head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, "data"); head.setUint32(40, len * 2, true);
+      return { blob: new Blob([head, out], { type: "audio/wav" }), seconds: len / outRate, cut: (b - a) / rate < n / rate - 0.3 };
+  }
+
   async function decode(blob) {
     const c = ac(); if (!c) throw new Error("Este navegador no puede reproducir sonido");
     const data = await blob.arrayBuffer();
@@ -205,30 +228,57 @@ window.Sound = (() => {
     async setCustom(type, blob) { custom[type] = blob ? await decode(blob) : null; },
     // An audio or video file → a short mono WAV: silence trimmed at both ends, at most `max` seconds.
     // Only this clip is kept (a video can be large; its sound is all we need).
+    // If the browser cannot decode it directly (Safari with some iPhone videos), the error has code "DECODE":
+    // then prepareByPlaying() can get the sound by playing the file.
     async prepare(file, max = 6) {
-      const buf = await decode(file);
+      let buf;
+      try { buf = await decode(file); } catch { const e = new Error("decode"); e.code = "DECODE"; throw e; }
       const ch = buf.numberOfChannels, n = buf.length, rate = buf.sampleRate;
       const mono = new Float32Array(n);
       for (let k = 0; k < ch; k++) { const d = buf.getChannelData(k); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
-      let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(mono[i]));
-      if (!(peak > 0.001)) throw new Error("El archivo no tiene sonido");
-      const thr = peak * 0.04, pad = Math.round(rate * 0.04);
-      let a = 0, b = n - 1; while (a < n && Math.abs(mono[a]) < thr) a++; while (b > a && Math.abs(mono[b]) < thr) b--;
-      a = Math.max(0, a - pad); b = Math.min(n, b + pad, a + Math.round(rate * max));
-      const outRate = 32000, len = Math.max(1, Math.round(((b - a) / rate) * outRate));
-      // Resample with linear interpolation, with a short fade in/out so it never clicks.
-      const out = new Int16Array(len), fade = Math.round(outRate * 0.01);
-      for (let i = 0; i < len; i++) {
-        const x = a + (i * rate) / outRate, j = Math.floor(x), f = x - j, v = (mono[j] || 0) * (1 - f) + (mono[j + 1] || 0) * f;
-        const g = Math.min(1, i / fade, (len - 1 - i) / fade);
-        out[i] = Math.max(-32767, Math.min(32767, Math.round(v * g * 32767)));
-      }
-      const head = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, k) => head.setUint8(o + k, c.charCodeAt(0)));
-      w(0, "RIFF"); head.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt "); head.setUint32(16, 16, true);
-      head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, outRate, true); head.setUint32(28, outRate * 2, true);
-      head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, "data"); head.setUint32(40, len * 2, true);
-      return { blob: new Blob([head, out], { type: "audio/wav" }), seconds: len / outRate, cut: (b - a) / rate < n / rate - 0.3 };
+      return toClip(mono, rate, max);
     },
+    // Plays the video (or audio) in a hidden element, routed to a silent output, and records what it hears.
+    // Stops at the end, or `max` s after the first sound, or after 30 s. Must start from a tap (iOS).
+    async prepareByPlaying(file, onProgress, max = 6) {
+      const c = ac(); if (!c) { const e = new Error("decode"); e.code = "DECODE"; throw e; }
+      if (c.state !== "running") await c.resume();
+      const url = URL.createObjectURL(file), v = document.createElement("video");
+      v.playsInline = true; v.setAttribute("playsinline", ""); v.preload = "auto"; v.src = url;
+      v.style.cssText = "position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none";
+      document.body.appendChild(v);
+      const src = c.createMediaElementSource(v), proc = c.createScriptProcessor(4096, 2, 1), mute = c.createGain();
+      mute.gain.value = 0;
+      const rate = c.sampleRate, chunks = []; let total = 0, first = -1, timer = null;
+      try {
+        await new Promise((res, rej) => {
+          let done = false; const finish = () => { if (!done) { done = true; res(); } };
+          timer = setTimeout(finish, 30000);
+          proc.onaudioprocess = (e) => {
+            if (done || v.paused) return;
+            const ib = e.inputBuffer, ch = ib.numberOfChannels, n = ib.length, m = new Float32Array(n);
+            for (let k = 0; k < ch; k++) { const d = ib.getChannelData(k); for (let i = 0; i < n; i++) m[i] += d[i] / ch; }
+            if (first < 0) for (let i = 0; i < n; i++) if (Math.abs(m[i]) > 0.01) { first = total + i; break; }
+            chunks.push(m); total += n;
+            onProgress?.(total / rate);
+            if (first >= 0 && total - first > rate * (max + 0.5)) finish();
+          };
+          v.onended = finish;
+          v.onerror = () => rej(new Error("No se pudo abrir el vídeo"));
+          src.connect(proc); proc.connect(mute); mute.connect(c.destination);
+          v.play().catch(() => rej(new Error("No se pudo reproducir el vídeo")));
+        });
+      } finally {
+        clearTimeout(timer); proc.onaudioprocess = null; v.pause();
+        try { src.disconnect(); proc.disconnect(); mute.disconnect(); } catch { /* ignore */ }
+        v.removeAttribute("src"); v.load(); v.remove(); URL.revokeObjectURL(url);
+      }
+      const mono = new Float32Array(total); let o = 0;
+      for (const m of chunks) { mono.set(m, o); o += m.length; }
+      if (!total) throw new Error("El archivo no tiene sonido");
+      return toClip(mono, rate, max);
+    },
+
     hasCustom: (type) => !!custom[type],
     play(type, force) {
       if (!enabled && !force) return;

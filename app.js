@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.9";
+const APP_VERSION = "2.0.0-paso2a.10";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -330,8 +330,19 @@ function bindSettings() {
     if (f.size > 80e6) { toast("Es demasiado grande: recórtalo a unos segundos (máx. 80 MB)"); return; }
     toast("Preparando el sonido…");
     let clip;
-    try { clip = await Sound.prepare(f); await Sound.setCustom(sndFor, clip.blob); }
-    catch (err) { toast(/sonido/.test(err?.message || "") ? err.message : "No se pudo sacar el sonido de ese archivo"); return; }
+    const kind = sndFor;
+    try {
+      try { clip = await Sound.prepare(f); }
+      catch (err) {
+        if (err?.code !== "DECODE") throw err;
+        // Safari can't decode some iPhone videos directly: play it silently and record its sound instead.
+        if (!(await confirmBox("No puedo leer el sonido de este vídeo directamente. Lo saco reproduciéndolo por dentro, sin que se oiga (tarda lo que dura el vídeo, como mucho 30 s).", "Extraer el sonido"))) return;
+        toast("Extrayendo el sonido… 0 s");
+        clip = await Sound.prepareByPlaying(f, (s) => toast(`Extrayendo el sonido… ${Math.floor(s)} s`));
+      }
+      await Sound.setCustom(kind, clip.blob);
+    } catch (err) { toast(/sonido|vídeo/.test(err?.message || "") ? err.message : "No se pudo sacar el sonido de ese archivo"); return; }
+    sndFor = kind;
     await DB.put("meta", { key: `sound-${sndFor}`, blob: clip.blob, name: f.name, seconds: clip.seconds });
     toast(`Listo: ${clip.seconds.toLocaleString("es-ES", { maximumFractionDigits: 1 })} s${clip.cut ? " (recortado)" : ""}`);
     Sound.play(sndFor, true); render();
