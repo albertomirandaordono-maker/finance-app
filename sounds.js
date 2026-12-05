@@ -203,6 +203,32 @@ window.Sound = (() => {
     // Load the user's own sounds (Blobs) at start; bad files are ignored.
     async loadCustom(map) { for (const [k, blob] of Object.entries(map)) { try { custom[k] = blob ? await decode(blob) : null; } catch { custom[k] = null; } } },
     async setCustom(type, blob) { custom[type] = blob ? await decode(blob) : null; },
+    // An audio or video file → a short mono WAV: silence trimmed at both ends, at most `max` seconds.
+    // Only this clip is kept (a video can be large; its sound is all we need).
+    async prepare(file, max = 6) {
+      const buf = await decode(file);
+      const ch = buf.numberOfChannels, n = buf.length, rate = buf.sampleRate;
+      const mono = new Float32Array(n);
+      for (let k = 0; k < ch; k++) { const d = buf.getChannelData(k); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
+      let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(mono[i]));
+      if (!(peak > 0.001)) throw new Error("El archivo no tiene sonido");
+      const thr = peak * 0.04, pad = Math.round(rate * 0.04);
+      let a = 0, b = n - 1; while (a < n && Math.abs(mono[a]) < thr) a++; while (b > a && Math.abs(mono[b]) < thr) b--;
+      a = Math.max(0, a - pad); b = Math.min(n, b + pad, a + Math.round(rate * max));
+      const outRate = 32000, len = Math.max(1, Math.round(((b - a) / rate) * outRate));
+      // Resample with linear interpolation, with a short fade in/out so it never clicks.
+      const out = new Int16Array(len), fade = Math.round(outRate * 0.01);
+      for (let i = 0; i < len; i++) {
+        const x = a + (i * rate) / outRate, j = Math.floor(x), f = x - j, v = (mono[j] || 0) * (1 - f) + (mono[j + 1] || 0) * f;
+        const g = Math.min(1, i / fade, (len - 1 - i) / fade);
+        out[i] = Math.max(-32767, Math.min(32767, Math.round(v * g * 32767)));
+      }
+      const head = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, k) => head.setUint8(o + k, c.charCodeAt(0)));
+      w(0, "RIFF"); head.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt "); head.setUint32(16, 16, true);
+      head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, outRate, true); head.setUint32(28, outRate * 2, true);
+      head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, "data"); head.setUint32(40, len * 2, true);
+      return { blob: new Blob([head, out], { type: "audio/wav" }), seconds: len / outRate, cut: (b - a) / rate < n / rate - 0.3 };
+    },
     hasCustom: (type) => !!custom[type],
     play(type, force) {
       if (!enabled && !force) return;

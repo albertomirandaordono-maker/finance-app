@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.8";
+const APP_VERSION = "2.0.0-paso2a.9";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -249,8 +249,8 @@ async function viewSettings() {
         <button type="button" class="btn small" data-sndprev="${k}" data-nosnd>Probar</button></div></div>`).join("")}
       ${Sound.presets("tab").length ? `<p class="lbl">Escuchar todos</p><div class="sndall">${["income", "tab", "button"].map((k) => Sound.presets(k).filter(([v]) => v !== "none").map(([v, n]) => `<button type="button" class="chip" data-sndone="${k}:${v}" data-nosnd>${{ income: "Ingreso", tab: "Pestaña", button: "Botón" }[k]} · ${n}</button>`).join("")).join("")}</div>` : ""}
       ${Sound.canIgnoreSilent() ? `<label class="checkrow"><input type="checkbox" id="sndsilent" ${S.soundSilent ? "checked" : ""}><span>Sonar aunque el iPhone esté en silencio<span class="mute small">Si no, con el interruptor de silencio puesto no suena nada. Mientras suena, pausa la música que tengas puesta.</span></span></label>` : ""}
-      <input type="file" id="sndfile" accept="audio/*" hidden>
-      <p class="hint">Tu propio audio se guarda solo en este móvil (no va en la copia de seguridad); elige un clip corto.</p>
+      <input type="file" id="sndfile" accept="audio/*,video/mp4,video/quicktime,.mp4,.mov,.m4a,.mp3,.wav,.aac" hidden>
+      <p class="hint">Tu propio sonido puede ser un audio o un vídeo (mp4, mov): se queda solo el sonido, sin los silencios del principio y del final y como mucho 6 segundos. Se guarda solo en este móvil (no va en la copia de seguridad). Si el vídeo es largo, recórtalo antes en Fotos a la parte que quieras.</p>
     </div>
 
     <h3>Moneda base</h3>
@@ -327,9 +327,13 @@ function bindSettings() {
   $$("[data-sndpick]").forEach((b) => (b.onclick = () => { sndFor = b.dataset.sndpick; $("#sndfile").click(); }));
   $("#sndfile").onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = ""; if (!f || !sndFor) return;
-    if (f.size > 3e6) { toast("Elige un audio de menos de 3 MB"); return; }
-    try { await Sound.setCustom(sndFor, f); } catch { toast("No se pudo leer ese audio"); return; }
-    await DB.put("meta", { key: `sound-${sndFor}`, blob: f, name: f.name });
+    if (f.size > 80e6) { toast("Es demasiado grande: recórtalo a unos segundos (máx. 80 MB)"); return; }
+    toast("Preparando el sonido…");
+    let clip;
+    try { clip = await Sound.prepare(f); await Sound.setCustom(sndFor, clip.blob); }
+    catch (err) { toast(/sonido/.test(err?.message || "") ? err.message : "No se pudo sacar el sonido de ese archivo"); return; }
+    await DB.put("meta", { key: `sound-${sndFor}`, blob: clip.blob, name: f.name, seconds: clip.seconds });
+    toast(`Listo: ${clip.seconds.toLocaleString("es-ES", { maximumFractionDigits: 1 })} s${clip.cut ? " (recortado)" : ""}`);
     Sound.play(sndFor, true); render();
   };
   $$("[data-sndclear]").forEach((b) => (b.onclick = async () => { await DB.del("meta", `sound-${b.dataset.sndclear}`); await Sound.setCustom(b.dataset.sndclear, null); render(); }));
