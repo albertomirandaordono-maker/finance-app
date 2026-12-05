@@ -138,6 +138,20 @@ window.Sound = (() => {
     [[77, 6.6, 9], [72, 6.6, 9, 0.1], [69, 6.6, 9, 0.09], [65, 6.6, 9, 0.09]].forEach(([n, i, len, v]) => note(n, i * s, s * len, v));
   }
 
+  // Housing: necessary spending, so no drama. Two warm, soft notes falling a third and settling, like a calm "okay".
+  function housing() {
+    const c = ac(); if (!c) return; const t0 = c.currentTime + 0.02;
+    const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
+    [[72, 0, 0.22, 0.2], [69, 0.2, 0.5, 0.18]].forEach(([n, at, dur, vol]) => {
+      const t = t0 + at, o = c.createOscillator(), o2 = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
+      o.type = "triangle"; o.frequency.value = midi(n); o2.type = "sine"; o2.frequency.value = midi(n) * 2; const g2 = c.createGain(); g2.gain.value = 0.15;
+      f.type = "lowpass"; f.frequency.value = 1400; f.Q.value = 0.4;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.025); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(f); o2.connect(g2).connect(f); f.connect(g).connect(master);
+      o.start(t); o2.start(t); o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
+    });
+  }
+
   function goal() {
     const c = ac(); if (!c) return; const t = c.currentTime + 0.02, len = 3.2;
     const nb = noiseBuffer(c, len + 0.2);
@@ -193,7 +207,7 @@ window.Sound = (() => {
     play(type, force) {
       if (!enabled && !force) return;
       try {
-        const go = () => (custom[type] ? playBuffer(custom[type]) : ({ tab, button, expense, income })[type]?.());
+        const go = () => (custom[type] ? playBuffer(custom[type]) : ({ tab, button, expense, income, housing })[type]?.());
         const c = ac(); if (!c) return;
         if (c.state === "running") go(); else c.resume().then(go).catch(() => {});
       } catch { /* sound is never essential */ }

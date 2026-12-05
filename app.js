@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.7";
+const APP_VERSION = "2.0.0-paso2a.8";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -26,16 +26,21 @@ function toast(msg, action) {
 // Animation after creating a movement: an expense shakes and its coins fall away; an income pops with confetti.
 // Drawn on top of everything and ignores taps; with "reduce motion" it is just a short fade.
 function saveAnimation(type, text) {
-  const inc = type === "income", reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const inc = type === "income", home = type === "housing", reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const box = document.createElement("div");
-  box.className = `saveanim ${inc ? "inc" : "exp"}`; box.setAttribute("aria-hidden", "true");
-  box.innerHTML = `<div class="sa-amt"><span class="sa-ico">${inc ? "🎉" : "💸"}</span>${esc(text)}</div>`;
+  box.className = `saveanim ${inc ? "inc" : home ? "home" : "exp"}`; box.setAttribute("aria-hidden", "true");
+  box.innerHTML = `<div class="sa-amt"><span class="sa-ico">${inc ? "🎉" : home ? "🏠" : "💸"}</span>${esc(text)}${home ? `<small>Gasto necesario</small>` : ""}</div>`;
   document.body.append(box);
   const amt = box.firstChild;
   const done = (a) => a.finished.catch(() => {});
   const all = [];
   if (reduce) {
     all.push(amt.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: 1200, fill: "forwards" }));
+  } else if (home) {
+    // Calm: rises a little, a small "nod", fades away.
+    all.push(amt.animate([{ transform: "translateY(14px)", opacity: 0 }, { transform: "none", opacity: 1, offset: 0.18 },
+      { transform: "translateY(4px)", offset: 0.3 }, { transform: "none", offset: 0.4 }, { transform: "none", opacity: 1, offset: 0.78 },
+      { transform: "translateY(-10px)", opacity: 0 }], { duration: 1500, easing: "ease-out", fill: "forwards" }));
   } else if (inc) {
     all.push(amt.animate([{ transform: "scale(.3)", opacity: 0 }, { transform: "scale(1.18)", opacity: 1, offset: 0.18 }, { transform: "scale(1)", offset: 0.3 },
       { transform: "scale(1)", opacity: 1, offset: 0.8 }, { transform: "translateY(-30px) scale(.95)", opacity: 0 }], { duration: 1700, easing: "ease-out", fill: "forwards" }));
@@ -233,7 +238,7 @@ async function viewSettings() {
     <h3>Sonidos</h3>
     <div class="card">
       <div class="seg" role="tablist">${[[true, "Activados"], [false, "Desactivados"]].map(([v, l]) => `<button role="tab" data-sound="${v}" aria-selected="${(S.sound !== false) === v}">${l}</button>`).join("")}</div>
-      ${await (async () => { let h = ""; for (const [k, l, d] of [["expense", "Al crear un gasto", "Un «wah-wah-waaah» de decepción"], ["income", "Al crear un ingreso", "El modelo que elijas abajo"]]) {
+      ${await (async () => { let h = ""; for (const [k, l, d] of [["expense", "Al crear un gasto", "Un «wah-wah-waaah» de decepción"], ["housing", "Al crear un gasto de Vivienda", "Un «vale» tranquilo: es un gasto necesario"], ["income", "Al crear un ingreso", "El modelo que elijas abajo"]]) {
         const own = await DB.get("meta", `sound-${k}`);
         h += `<div class="sndrow"><div><b>${l}</b><span class="mute small">${own ? `Tu audio: ${esc(own.name || "archivo")}` : d}</span></div>
           <div class="sndbtns"><button type="button" class="btn small" data-sndtest="${k}" data-nosnd>Probar</button>
@@ -761,8 +766,10 @@ function openTxForm(t) {
     month = rec.date.slice(0, 7); // show the month where it landed
     toast(isNew ? (rec.type === "income" ? "Ingreso guardado" : "Gasto guardado") : "Cambios guardados");
     render();
-    if (isNew) Sound.play(rec.type);
-    if (isNew) saveAnimation(rec.type, `${rec.type === "income" ? "+" : "−"}${fmtMoney(rec.amount, rec.currency)}`);
+    // Housing is necessary spending: a calm sound and a neutral animation instead of the "letdown".
+    const kind = rec.type === "expense" && rec.categoryId === "exp:vivienda" ? "housing" : rec.type;
+    if (isNew) Sound.play(kind);
+    if (isNew) saveAnimation(kind, `${rec.type === "income" ? "+" : "−"}${fmtMoney(rec.amount, rec.currency)}`);
     if (await syncFx({ extraDate: rec.date })) render(); // e.g. an old date we had no rate for yet
   }
 
@@ -2688,7 +2695,7 @@ async function start() {
     await DB.open(); await seedIfNeeded(); await load(); applyTheme();
     Sound.setEnabled(S.sound !== false); Sound.setIgnoreSilent(!!S.soundSilent);
     if (S.sndTab) Sound.choose("tab", S.sndTab); if (S.sndBtn) Sound.choose("button", S.sndBtn); if (S.sndInc) Sound.choose("income", S.sndInc);
-    Promise.all(["expense", "income"].map(async (k) => [k, (await DB.get("meta", `sound-${k}`))?.blob])).then((l) => Sound.loadCustom(Object.fromEntries(l)));
+    Promise.all(["expense", "housing", "income"].map(async (k) => [k, (await DB.get("meta", `sound-${k}`))?.blob])).then((l) => Sound.loadCustom(Object.fromEntries(l)));
   } catch (e) {
     $("#view").innerHTML = `<section class="view wrap"><h2>No se pueden guardar datos</h2><p class="sub">${esc(e.message)}</p><p>Si estás en modo privado, abre la app en una ventana normal.</p></section>`;
     return;

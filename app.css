@@ -473,3 +473,5 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .sndall{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:6px}
 .sndall .chip{font-size:13px}
 .btn.small{padding:7px 11px;font-size:14px;min-height:0;width:auto}
+.saveanim.home .sa-amt{color:var(--ink);border:2px solid var(--line);flex-wrap:wrap;justify-content:center;row-gap:0}
+.saveanim.home .sa-amt small{flex-basis:100%;text-align:center;font-size:13px;font-weight:600;color:var(--mute);letter-spacing:0}
