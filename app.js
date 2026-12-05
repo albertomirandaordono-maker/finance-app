@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.10";
+const APP_VERSION = "2.0.0-paso2a.11";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -529,6 +529,7 @@ function parseAmount(raw) {
 const catName = (id) => CATS.find((c) => c.id === id)?.name ?? "Sin categoría";
 
 let month = todayISO().slice(0, 7);
+let laterOpen = false;
 
 async function viewEntrada() {
   const tx = (await DB.range("transactions", "date", `${month}-01`, `${month}-31`))
@@ -544,9 +545,15 @@ async function viewEntrada() {
   });
   const nMissing = Object.values(missing).reduce((a, b) => a + b, 0);
   const net = tot.income - tot.expense;
-  const days = [];
-  tx.forEach((t) => { const last = days[days.length - 1]; if (last && last.date === t.date) last.items.push(t); else days.push({ date: t.date, items: [t] }); });
-  const isNow = month === todayISO().slice(0, 7);
+  // Movements dated after today (scheduled) go in a collapsed block, so today's are the first thing you see.
+  // In a month that is entirely in the future they are listed as usual, just greyed out.
+  const today = todayISO(), isNow = month === today.slice(0, 7);
+  const later = isNow ? tx.filter((t) => t.date > today).reverse() : [];
+  const groupDays = (list) => { const out = []; list.forEach((t) => { const last = out[out.length - 1]; if (last && last.date === t.date) last.items.push(t); else out.push({ date: t.date, items: [t] }); }); return out; };
+  const days = groupDays(isNow ? tx.filter((t) => t.date <= today) : tx);
+  const dayHtml = (d) => `<h3>${d.date === today ? "Hoy · " : ""}${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
+      <div class="card list">${d.items.map((t) => txRow(t, "", t.date > today)).join("")}</div>`;
+  const laterNet = later.reduce((s, t) => s + (toBase(t) ?? 0) * (t.type === "income" ? 1 : -1), 0);
   return `<section class="view wrap">
     <div class="monthnav">
       <button class="iconbtn" id="mprev" aria-label="Mes anterior">${I.back}</button>
@@ -572,8 +579,12 @@ async function viewEntrada() {
       <p class="hint">En ${B}${foreign ? ", cada movimiento convertido con el tipo del BCE de su fecha" : ""}.</p>
       ${nMissing ? `<p class="hint warn">${nMissing} movimiento${nMissing > 1 ? "s" : ""} en ${Object.keys(missing).join(", ")} sin tipo de cambio todavía: no ${nMissing > 1 ? "cuentan" : "cuenta"} en el total hasta que la app se conecte.</p>` : ""}
     </div>
-    ${days.map((d) => `<h3>${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
-      <div class="card list">${d.items.map((t) => txRow(t)).join("")}</div>`).join("")}`
+    ${later.length ? `<details class="later" id="later" ${laterOpen ? "open" : ""}>
+      <summary><span>📅 ${later.length} con fecha futura</span><span class="mute">${fmtMoney(laterNet, B, true)}</span></summary>
+      ${groupDays(later).map(dayHtml).join("")}
+    </details>` : ""}
+    ${days.map(dayHtml).join("")}
+    ${isNow && !days.length && later.length ? `<p class="mute center">Nada hasta hoy este mes.</p>` : ""}`
     : `<div class="card empty"><p><b>Sin movimientos en ${monthLabel(parseISO(month + "-01"))}.</b></p><p class="mute">Apunta tu primer gasto o ingreso con los botones de arriba.</p></div>`}`}</div>
   </section>`;
 }
@@ -584,9 +595,9 @@ const TINTED = new Set(["exp:vivienda", "exp:consumibles", "exp:f-b", "exp:trans
   "exp:viajes", "exp:business-trips", "exp:educacion", "exp:impuestos", "exp:regalos", "exp:otros", "inc:salario", "inc:alquiler", "inc:ingresos-financieros", "inc:otros"]);
 const tintClass = (id) => "tint " + (TINTED.has(id) ? "t-" + id.replace(":", "-") : id.startsWith("inc:") ? "t-inc-otros" : "t-none");
 
-function txRow(t, extra = "") {
+function txRow(t, extra = "", future = false) {
   const B = S.baseCurrency;
-  return `<button class="txrow ${tintClass(t.categoryId)}" data-tx="${esc(t.id)}">
+  return `<button class="txrow ${tintClass(t.categoryId)}${future ? " future" : ""}" data-tx="${esc(t.id)}">
     <span class="txic ${tintClass(t.categoryId)}">${CAT_ICONS(t.categoryId)}</span>
     <span class="txmain"><b>${esc(t.subId ? catName(t.subId) : catName(t.categoryId))}</b>
       <span class="mute">${esc([extra, t.subId ? catName(t.categoryId) : "", t.note].filter(Boolean).join(" · ")) || "&nbsp;"}</span></span>
@@ -637,6 +648,7 @@ function bindTxRows(root = document) {
 }
 
 function bindEntrada() {
+  const lat = $("#later"); if (lat) lat.ontoggle = () => { laterOpen = lat.open; };
   const q = $("#q");
   let timer;
   q.oninput = () => {
