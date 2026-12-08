@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.6";
+const APP_VERSION = "2.0.0-paso2b.7";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2164,8 +2164,10 @@ async function openMlImport(file) {
 //   value = what the account is worth at the end of that month, in its own currency.
 //   flow  = (investment accounts) money put in minus money taken out during the month, in the account's currency.
 // A month without a value keeps the last known one. Converted to the base currency with the ECB rate of the month's last day.
-// account.index = { series: "ipc-es", month, value }: the value is not typed but follows the Spanish CPI from that
-//   reference (value × CPI(m) / CPI(month)); those balances are written with auto: true and recomputed when new CPI data arrives.
+// account.index = { series, month, value }: the value is not typed but follows an index from that reference
+//   (value × index(m) / index(month)); series "ipc-es" = Spanish CPI, "ipv-and" = INE house prices in Andalusia
+//   (second-hand homes). Those balances are written with auto: true and recomputed when new index data arrives.
+// account.cost (properties) = what it cost to buy, taxes included, to show the gain.
 // Imported history (import-gl.js) is marked source: "gl" so it can be undone.
 const KINDS = { cash: "Cash", invest: "Inversión", property: "Inmueble" };
 const KIND_CLS = { cash: "k-cash", invest: "k-inv", property: "k-prop" };
@@ -2316,7 +2318,7 @@ async function viewPatrimonio() {
   const monthsNav = rows.length > 1 ? `<div class="monthnav pnav"><button class="iconbtn" id="pprev" aria-label="Mes anterior" ${selIdx <= 0 ? "disabled" : ""}>${I.back}</button><b>${capFirst(monthLong(pat.month))}</b><button class="iconbtn" id="pnext" aria-label="Mes siguiente" ${selIdx >= rows.length - 1 ? "disabled" : ""}>${I.chev}</button></div>` : "";
   const accRows = (kind) => P.accounts.filter((a) => a.kind === kind && !a.archived).map((a) => {
     const v = sel?.acc[a.id], lastB = (P.byAcc[a.id] || []).slice(-1)[0];
-    return `<button class="paccrow" data-acc="${esc(a.id)}"><span class="pacc-name"><b>${esc(a.name)}</b><span class="mute small">${esc([a.institution, a.tag].filter(Boolean).join(" · ") || KINDS[a.kind])}${a.index ? " · sigue el IPC" : lastB ? ` · act. ${monthShort(lastB.month)} ${lastB.month.slice(2, 4)}` : " · sin saldo"}</span></span>
+    return `<button class="paccrow" data-acc="${esc(a.id)}"><span class="pacc-name"><b>${esc(a.name)}</b><span class="mute small">${esc([a.institution, a.tag].filter(Boolean).join(" · ") || KINDS[a.kind])}${a.index ? ` · sigue el ${a.index.series === "ipv-and" ? "precio de la vivienda" : "IPC"}` : lastB ? ` · act. ${monthShort(lastB.month)} ${lastB.month.slice(2, 4)}` : " · sin saldo"}</span></span>
       <span class="pacc-val">${v ? `<b>${fmtMoney(v.local, a.currency)}</b>${a.currency !== B ? `<span class="mute small">${fmtMoney(v.base, B)}</span>` : ""}` : `<span class="mute">—</span>`}</span></button>`;
   }).join("");
   return `<section class="view wrap"><h2>Patrimonio</h2>
@@ -2393,27 +2395,42 @@ async function openAccountForm(id) {
     <div class="seg three" role="radiogroup">${Object.entries(KINDS).map(([k, l]) => `<button type="button" data-kind="${k}" aria-selected="${a.kind === k}">${l}</button>`).join("")}</div>
     <label class="lbl">Moneda</label><select class="field" name="currency">${Object.entries(CURRENCIES).map(([c, n]) => `<option value="${c}" ${c === a.currency ? "selected" : ""}>${c} · ${esc(n)}</option>`).join("")}</select>
     <div id="idxbox" ${a.kind === "property" ? "" : "hidden"}>
-      <label class="checkrow"><input type="checkbox" name="idx" ${a.index ? "checked" : ""}><span>Revalorizar con el IPC de España<span class="mute small">El valor sube (o baja) cada mes lo que marque el IPC del INE, a partir de un valor de referencia.</span></span></label>
-      <div class="row2" id="idxf" ${a.index ? "" : "hidden"}><div><label class="lbl">Valor de referencia</label><input class="field" name="idxv" inputmode="decimal" value="${a.index ? String(a.index.value).replace(".", ",") : ""}" autocomplete="off"></div>
-        <div><label class="lbl">En el mes</label><input class="field" type="month" name="idxm" value="${a.index ? a.index.month : todayISO().slice(0, 7)}"></div></div>
+      <label class="lbl">Revalorizar</label>
+      <select class="field" name="idx"><option value="">No: escribo yo su valor</option>${Object.entries(INDEXES).map(([k, l]) => `<option value="${k}" ${a.index?.series === k ? "selected" : ""}>Con el ${esc(l)}</option>`).join("")}</select>
+      <p class="hint">El valor sube (o baja) cada mes lo que marque el índice del INE, a partir de un valor de referencia: por ejemplo, el precio de compra (sin impuestos) y el mes en que compraste. El de la vivienda es el de Andalucía, de segunda mano, y sale cada trimestre.</p>
+      <div id="idxf" ${a.index ? "" : "hidden"}>
+        <div class="row2"><div><label class="lbl">Valor de referencia</label><input class="field" name="idxv" inputmode="decimal" value="${a.index ? String(a.index.value).replace(".", ",") : ""}" autocomplete="off"></div>
+          <div><label class="lbl">En el mes</label><input class="field" type="month" name="idxm" value="${a.index ? a.index.month : todayISO().slice(0, 7)}"></div></div>
+        <label class="checkrow"><input type="checkbox" name="idxall"><span>Recalcular también los meses que ya tenían valor<span class="mute small">Desde el mes de referencia, el índice sustituye los valores escritos o importados.</span></span></label>
+      </div>
+      <label class="lbl">Coste de compra (opcional)</label><input class="field" name="cost" inputmode="decimal" value="${a.cost ? String(a.cost).replace(".", ",") : ""}" placeholder="Precio + impuestos + gastos" autocomplete="off">
     </div>
     <label class="lbl">Apartado (opcional)</label><select class="field" name="tag">${[...new Set([...TAGS, a.tag || ""])].map((t) => `<option value="${esc(t)}" ${t === (a.tag || "") ? "selected" : ""}>${t ? esc(t) : "Ninguno"}</option>`).join("")}</select>
     ${id ? `<button type="button" class="btn full" data-act="archive">${a.archived ? "Desarchivar" : "Archivar (ya no la uso)"}</button><button type="button" class="btn danger full" data-act="delete">Borrar cuenta y sus saldos</button>` : ""}
   </form>`;
   let kind = a.kind;
   $$("[data-kind]", d).forEach((b) => (b.onclick = () => { kind = b.dataset.kind; $$("[data-kind]", d).forEach((x) => x.setAttribute("aria-selected", x === b)); $("#idxbox", d).hidden = kind !== "property"; }));
-  $("[name=idx]", d).onchange = (e) => ($("#idxf", d).hidden = !e.target.checked);
+  $("[name=idx]", d).onchange = (e) => ($("#idxf", d).hidden = !e.target.value);
   $("[data-act=cancel]", d).onclick = () => d.close();
   $("#accf", d).onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target), name = String(f.get("name")).trim(); if (!name) return;
     const all = await DB.all("accounts");
     const idxv = parseAmount(String(f.get("idxv") || "")), idxm = String(f.get("idxm") || "");
-    const index = kind === "property" && f.get("idx") && idxv > 0 && /^\d{4}-\d{2}$/.test(idxm) ? { series: "ipc-es", month: idxm, value: idxv } : null;
-    if (kind === "property" && f.get("idx") && !index) { toast("Pon el valor de referencia y el mes"); return; }
+    const series = String(f.get("idx") || "");
+    const index = kind === "property" && series && idxv > 0 && /^\d{4}-\d{2}$/.test(idxm) ? { series, month: idxm, value: idxv } : null;
+    if (kind === "property" && series && !index) { toast("Pon el valor de referencia y el mes"); return; }
+    if (index && !(await loadIndex(series))?.data?.[idxm]) { toast("No hay dato del índice para ese mes"); return; }
+    const cost = kind === "property" ? parseAmount(String(f.get("cost") || "")) : NaN;
     const rec = { ...a, id: id || "acc:" + uid(), name, institution: String(f.get("institution")).trim(), currency: f.get("currency"), kind, tag: f.get("tag"),
-      order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now(), index };
+      order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now(), index, cost: cost > 0 ? cost : null };
     await DB.put("accounts", rec);
+    if (index && f.get("idxall")) {
+      // From the reference month on, values typed or imported give way to the index (they become computed ones).
+      const mine = (await DB.all("balances")).filter((b) => b.accountId === rec.id && !b.auto && b.month >= index.month);
+      await DB.delMany("balances", mine.map((b) => b.id));
+    }
+    await ensureIndexed();
     if (!S.currencies.includes(rec.currency)) { S.currencies.push(rec.currency); await saveSettings(); }
     if (a.index && !index) {
       // No longer follows the CPI: keep the computed months as normal values.
@@ -2445,6 +2462,7 @@ async function openAccountSheet(id) {
   d.innerHTML = `<div class="sheet tall">
     <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cerrar</button><b>${esc(a.name)}</b><button type="button" class="linkbtn strong" data-act="edit">Editar</button></div>
     <p class="mute">${esc([a.institution, KINDS[a.kind], a.currency, a.tag].filter(Boolean).join(" · "))}</p>
+    ${a.kind === "property" ? await propertyHtml(a, bal) : ""}
     ${funds.length ? positionsHtml(a, funds, bal, PX) : goals.length ? endowusHtml(a, goals, EN, bal, await loadPrices()) : ""}
     ${bal.length ? `<p class="lbl">Valor a fin de mes</p>` : ""}
     ${bal.length ? `<div class="card list">${bal.map((b) => `<div class="balrow"><span>${capFirst(monthLong(b.month))}</span><span><b>${fmtMoney(b.value, a.currency)}</b>${b.flow ? `<span class="mute small">${b.flow > 0 ? "aportado" : "retirado"} ${fmtMoney(Math.abs(b.flow), a.currency)}</span>` : ""}</span><button class="x" data-delbal="${esc(b.id)}" aria-label="Borrar saldo de ${esc(monthLong(b.month))}">×</button></div>`).join("")}</div>`
@@ -2463,6 +2481,19 @@ async function openAccountSheet(id) {
   }));
   bindCharts();
   d.showModal();
+}
+
+// A property: its value now (from its index or typed), what it cost and the gain; which index and up to when.
+async function propertyHtml(a, bal) {
+  const last = bal[0]; if (!last && !a.cost) return "";
+  const C = a.currency, idx = a.index ? await loadIndex(a.index.series) : null;
+  const gain = last && a.cost ? last.value - a.cost : null;
+  const fm = (m) => `${monthShort(m)} ${m.slice(0, 4)}`;
+  return `<div class="kpis pkpis">
+      <div class="kpi"><span class="tl">Valor</span><b>${last ? fmtMoney(last.value, C).replace(" " + C, "") : "—"}</b></div>
+      ${a.cost ? `<div class="kpi"><span class="tl">Te costó</span><b>${fmtMoney(a.cost, C).replace(" " + C, "")}</b></div>` : ""}
+      ${gain != null ? `<div class="kpi"><span class="tl">Ganancia</span><b class="${gain >= 0 ? "pos" : "neg"}">${fmtMoney(gain, C, true).replace(" " + C, "")}</b></div>` : ""}</div>
+    ${a.index ? `<p class="hint">Sigue el ${esc(INDEXES[a.index.series])} desde ${fmtMoney(a.index.value, C)} en ${fm(a.index.month)}${last ? `: ${pctTxt(last.value / a.index.value - 1)} desde entonces` : ""}${gain != null ? ` (${pctTxt(gain / a.cost)} sobre lo que te costó)` : ""}.${idx ? ` Último dato del índice: ${a.index.series === "ipv-and" ? `trimestre ${esc(String(idx.updated).replace("T", " T"))}` : fm(ipcLast(idx))}.` : ""}${a.index.series === "ipv-and" ? " Es la media de Andalucía: tu zona puede ir algo distinta." : ""}</p>` : ""}`;
 }
 
 // Month-end values for every account, for one month. Empty fields are left as they were.
@@ -2485,7 +2516,7 @@ async function openBalances(month) {
     <div class="monthnav pnav"><button type="button" class="iconbtn" data-m="-1" aria-label="Mes anterior">${I.back}</button><b>${capFirst(monthLong(month))}</b><button type="button" class="iconbtn" data-m="1" aria-label="Mes siguiente" ${month >= todayISO().slice(0, 7) ? "disabled" : ""}>${I.chev}</button></div>
     <p class="hint">Escribe cuánto vale cada cuenta a final de mes (o hoy, si es el mes en curso), en su moneda. Lo que dejes vacío se queda como estaba. En las inversiones, apunta también lo que metiste o sacaste ese mes: así se separa tu ahorro de lo que hizo el mercado.</p>
     ${Object.keys(KINDS).map((k) => { const l = accs.filter((a) => a.kind === k); return l.length ? `<p class="lbl">${KINDS[k]}</p>${l.map(row).join("")}` : ""; }).join("")}
-    ${idxAccs.length ? `<p class="hint">${idxAccs.map((a) => `<b>${esc(a.name)}</b>`).join(", ")} ${idxAccs.length > 1 ? "se calculan" : "se calcula"} solo con el IPC.</p>` : ""}
+    ${idxAccs.length ? `<p class="hint">${idxAccs.map((a) => `<b>${esc(a.name)}</b>`).join(", ")} ${idxAccs.length > 1 ? "se calculan" : "se calcula"} solo con su índice (IPC o precio de la vivienda).</p>` : ""}
     <button class="btn primary full">Guardar ${monthLong(month).split(" ")[0]}</button>
   </form>`;
   const collect = () => {
@@ -2525,17 +2556,20 @@ async function openBalances(month) {
 /* ---------- IPC de España (INE) ---------- */
 // ipc-es.json is published with the app and refreshed every month by a GitHub job (the INE API can't be
 // called from the browser). Kept in meta "ipc-es" so it works offline.
-let IPC = null;
-async function loadIpc() {
-  if (IPC) return IPC;
-  let m = await DB.get("meta", "ipc-es");
+// ipv-and.json works the same way, with the INE house price index for Andalusia (quarterly, one value per month).
+const INDEXES = { "ipc-es": "IPC de España", "ipv-and": "precio de la vivienda en Andalucía (INE)" };
+const IDX = {};
+async function loadIndex(series) {
+  if (IDX[series]) return IDX[series];
+  let m = await DB.get("meta", series);
   try {
-    const r = await fetch("ipc-es.json", { cache: "no-cache" });
-    if (r.ok) { const j = await r.json(); if (j.data) { m = { key: "ipc-es", ...j }; await DB.put("meta", m); } }
+    const r = await fetch(`${series}.json`, { cache: "no-cache" });
+    if (r.ok) { const j = await r.json(); if (j.data) { m = { key: series, ...j }; await DB.put("meta", m); } }
   } catch { /* offline: use the stored copy */ }
-  IPC = m && m.data ? m : null;
-  return IPC;
+  IDX[series] = m && m.data ? m : null;
+  return IDX[series];
 }
+const loadIpc = () => loadIndex("ipc-es");
 const ipcLast = (ipc) => Object.keys(ipc.data).sort().pop();
 
 // Daily prices of public index ETFs (prices.json, refreshed by a GitHub Action), for curves and benchmarks.
@@ -2555,12 +2589,12 @@ async function loadPrices() {
 // Writes the month-end values of CPI-indexed accounts, from their reference month to the latest CPI.
 // A value typed by hand for a month (not auto) is left alone. Returns true if something changed.
 async function ensureIndexed() {
-  const accs = (await DB.all("accounts")).filter((a) => a.index && a.index.series === "ipc-es");
+  const accs = (await DB.all("accounts")).filter((a) => a.index && INDEXES[a.index.series]);
   if (!accs.length) return false;
-  const ipc = await loadIpc(); if (!ipc) return false;
-  const lastI = ipcLast(ipc), cur = todayISO().slice(0, 7), end = lastI < cur ? lastI : cur;
   const all = await DB.all("balances"), put = [], del = [];
   for (const a of accs) {
+    const ipc = await loadIndex(a.index.series); if (!ipc) continue;
+    const lastI = ipcLast(ipc), cur = todayISO().slice(0, 7), end = lastI < cur ? lastI : cur;
     const { month: m0, value: v0 } = a.index, i0 = ipc.data[m0];
     const mine = new Map(all.filter((b) => b.accountId === a.id).map((b) => [b.month, b]));
     const want = new Map();
