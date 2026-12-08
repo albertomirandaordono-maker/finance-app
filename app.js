@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.4";
+const APP_VERSION = "2.0.0-paso2b.5";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2972,7 +2972,7 @@ async function enCard(P) {
   const groups = P.accounts.map((a) => [a, M.goals.filter((g) => g.accountId === a.id)]).filter(([, l]) => l.length);
   if (!groups.length) return "";
   const PX = await loadPrices();
-  const diffs = groups.map(([, l]) => enBenchDiff(l, M.asOf, PX)), totDiff = diffs.some((x) => x == null) ? null : diffs.reduce((s, x) => s + x, 0);
+  const diffs = groups.map(([, l]) => (M.withFunds ? enBenchDiff(l, M.asOf, PX) : null)), totDiff = diffs.some((x) => x == null) ? null : diffs.reduce((s, x) => s + x, 0);
   const line = (name, l, accId, diff) => {
     const s = EndowusImport.groupSummary(l, M.asOf), open = l.filter((g) => g.value > 0).length;
     return `<button class="paccrow" ${accId ? `data-acc="${esc(accId)}"` : "disabled"}><span class="pacc-name"><b>${esc(name)}</b><span class="mute small">${open ? `${open} objetivo${open > 1 ? "s" : ""}` : "sin objetivos abiertos"} · aportado ${fmtMoney(s.cost, "SGD")}</span></span>
@@ -2981,13 +2981,15 @@ async function enCard(P) {
   const fmtD = parseISO(M.asOf).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
   return `<h3>Endowus · a ${fmtD}</h3>
     <div class="card list">${groups.map(([a, l], i) => line(a.name, l, a.id, diffs[i])).join("")}${groups.length > 1 ? line("Total Endowus", groups.flatMap(([, l]) => l), null, totDiff) : ""}</div>
-    <p class="hint">Sale de los extractos mensuales. Ganancia = valor − lo aportado; los dividendos que te pagan cuentan como ganancia. Sube cada mes el extracto nuevo para ponerlo al día.</p>`;
+    <p class="hint">Sale de los extractos mensuales. Ganancia = valor − lo aportado; los dividendos que te pagan cuentan como ganancia. Sube cada mes el extracto nuevo para ponerlo al día.</p>
+    ${M.withFunds ? "" : `<p class="hint warnline">Para compararlo con su benchmark, vuelve a importar los extractos (el zip): así la app sabe qué fondo hay en cada objetivo.</p>`}`;
 }
 
 // Account sheet for an account with Endowus goals: totals, month-end value vs. money put in, and one row per goal.
 function endowusHtml(a, goals, EN, bal, PX) {
   const asOf = EN.asOf, s = EndowusImport.groupSummary(goals, asOf), C = a.currency;
-  const c = PX ? Bench.monthsCurve(goals, PX, C, asOf) : null, w = Bench.weights(goals), cmp = c && Bench.compare(c, w, PX, C);
+  // Without the funds of each goal (statements imported with an earlier version) there is no fair benchmark: curve only.
+  const c = PX ? Bench.monthsCurve(goals, PX, C, asOf) : null, w = Bench.weights(goals), cmp = c && EN.withFunds ? Bench.compare(c, w, PX, C) : null;
   posData = c ? { c, cmp, C } : null; posRange = "all";
   const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
   let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
