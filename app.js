@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.7";
+const APP_VERSION = "2.0.0-paso2b.8";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2401,6 +2401,9 @@ async function openAccountForm(id) {
       <div id="idxf" ${a.index ? "" : "hidden"}>
         <div class="row2"><div><label class="lbl">Valor de referencia</label><input class="field" name="idxv" inputmode="decimal" value="${a.index ? String(a.index.value).replace(".", ",") : ""}" autocomplete="off"></div>
           <div><label class="lbl">En el mes</label><input class="field" type="month" name="idxm" value="${a.index ? a.index.month : todayISO().slice(0, 7)}"></div></div>
+        <div class="row2"><div><label class="lbl">Valoración reciente (opcional)</label><input class="field" name="ckv" inputmode="decimal" value="${a.index?.check ? String(a.index.check.value).replace(".", ",") : ""}" placeholder="Tasación o estimación" autocomplete="off"></div>
+          <div><label class="lbl">De</label><input class="field" type="month" name="ckm" value="${a.index?.check ? a.index.check.month : ""}"></div></div>
+        <p class="hint">Si la pones, el valor va de la referencia a esa valoración siguiendo la forma del índice, y después sigue el índice desde ella.</p>
         <label class="checkrow"><input type="checkbox" name="idxall"><span>Recalcular también los meses que ya tenían valor<span class="mute small">Desde el mes de referencia, el índice sustituye los valores escritos o importados.</span></span></label>
       </div>
       <label class="lbl">Coste de compra (opcional)</label><input class="field" name="cost" inputmode="decimal" value="${a.cost ? String(a.cost).replace(".", ",") : ""}" placeholder="Precio + impuestos + gastos" autocomplete="off">
@@ -2418,9 +2421,13 @@ async function openAccountForm(id) {
     const all = await DB.all("accounts");
     const idxv = parseAmount(String(f.get("idxv") || "")), idxm = String(f.get("idxm") || "");
     const series = String(f.get("idx") || "");
-    const index = kind === "property" && series && idxv > 0 && /^\d{4}-\d{2}$/.test(idxm) ? { series, month: idxm, value: idxv } : null;
+    const ckv = parseAmount(String(f.get("ckv") || "")), ckm = String(f.get("ckm") || "");
+    const check = ckv > 0 && /^\d{4}-\d{2}$/.test(ckm) && ckm > idxm ? { month: ckm, value: ckv } : null;
+    if (ckv > 0 && !check) { toast("La valoración necesita un mes posterior al de referencia"); return; }
+    const index = kind === "property" && series && idxv > 0 && /^\d{4}-\d{2}$/.test(idxm) ? { series, month: idxm, value: idxv, ...(check ? { check } : {}) } : null;
     if (kind === "property" && series && !index) { toast("Pon el valor de referencia y el mes"); return; }
     if (index && !(await loadIndex(series))?.data?.[idxm]) { toast("No hay dato del índice para ese mes"); return; }
+    if (check && !(await loadIndex(series))?.data?.[ckm]) { toast("Aún no hay dato del índice para el mes de la valoración: usa uno anterior"); return; }
     const cost = kind === "property" ? parseAmount(String(f.get("cost") || "")) : NaN;
     const rec = { ...a, id: id || "acc:" + uid(), name, institution: String(f.get("institution")).trim(), currency: f.get("currency"), kind, tag: f.get("tag"),
       order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now(), index, cost: cost > 0 ? cost : null };
@@ -2493,7 +2500,7 @@ async function propertyHtml(a, bal) {
       <div class="kpi"><span class="tl">Valor</span><b>${last ? fmtMoney(last.value, C).replace(" " + C, "") : "—"}</b></div>
       ${a.cost ? `<div class="kpi"><span class="tl">Te costó</span><b>${fmtMoney(a.cost, C).replace(" " + C, "")}</b></div>` : ""}
       ${gain != null ? `<div class="kpi"><span class="tl">Ganancia</span><b class="${gain >= 0 ? "pos" : "neg"}">${fmtMoney(gain, C, true).replace(" " + C, "")}</b></div>` : ""}</div>
-    ${a.index ? `<p class="hint">Sigue el ${esc(INDEXES[a.index.series])} desde ${fmtMoney(a.index.value, C)} en ${fm(a.index.month)}${last ? `: ${pctTxt(last.value / a.index.value - 1)} desde entonces` : ""}${gain != null ? ` (${pctTxt(gain / a.cost)} sobre lo que te costó)` : ""}.${idx ? ` Último dato del índice: ${a.index.series === "ipv-and" ? `trimestre ${esc(String(idx.updated).replace("T", " T"))}` : fm(ipcLast(idx))}.` : ""}${a.index.series === "ipv-and" ? " Es la media de Andalucía: tu zona puede ir algo distinta." : ""}</p>` : ""}`;
+    ${a.index ? `<p class="hint">Sigue el ${esc(INDEXES[a.index.series])} desde ${fmtMoney(a.index.value, C)} en ${fm(a.index.month)}${a.index.check ? `, ajustado a tu valoración de ${fmtMoney(a.index.check.value, C)} en ${fm(a.index.check.month)}` : ""}${last ? `: ${pctTxt(last.value / a.index.value - 1)} desde entonces` : ""}${gain != null ? ` (${pctTxt(gain / a.cost)} sobre lo que te costó)` : ""}.${idx ? ` Último dato del índice: ${a.index.series === "ipv-and" ? `trimestre ${esc(String(idx.updated).replace("T", " T"))}` : fm(ipcLast(idx))}.` : ""}${a.index.series === "ipv-and" && !a.index.check ? " Es la media de Andalucía: tu zona puede ir algo distinta (puedes ajustarlo con una valoración)." : ""}</p>` : ""}`;
 }
 
 // Month-end values for every account, for one month. Empty fields are left as they were.
@@ -2599,7 +2606,16 @@ async function ensureIndexed() {
     const mine = new Map(all.filter((b) => b.accountId === a.id).map((b) => [b.month, b]));
     const want = new Map();
     want.set(m0, v0);
-    if (i0) for (let m = shiftMonth(m0, 1); m <= end; m = shiftMonth(m, 1)) if (ipc.data[m]) want.set(m, Math.round((v0 * ipc.data[m] / i0) * 100) / 100);
+    // With a later valuation (check): the path keeps the index's shape but is bent so it lands on that valuation,
+    // and from then on follows the index from it.
+    const ck = a.index.check, i1 = ck && ck.month > m0 ? ipc.data[ck.month] : null;
+    const nMonths = (x, y) => (+y.slice(0, 4) - +x.slice(0, 4)) * 12 + (+y.slice(5) - +x.slice(5));
+    const bend = i1 && i0 ? ck.value / ((v0 * i1) / i0) : 1;
+    const valAtM = (m) => {
+      if (i1 && m >= ck.month) return (ck.value * ipc.data[m]) / i1;
+      return ((v0 * ipc.data[m]) / i0) * (i1 ? Math.pow(bend, nMonths(m0, m) / nMonths(m0, ck.month)) : 1);
+    };
+    if (i0) for (let m = shiftMonth(m0, 1); m <= end; m = shiftMonth(m, 1)) if (ipc.data[m]) want.set(m, Math.round(valAtM(m) * 100) / 100);
     want.forEach((v, m) => { const b = mine.get(m); if (b && !b.auto) return; if (!b || b.value !== v) put.push({ id: `${a.id}|${m}`, accountId: a.id, month: m, value: v, flow: 0, auto: true, source: b?.source, updatedAt: Date.now() }); });
     mine.forEach((b, m) => { if (b.auto && !want.has(m)) del.push(b.id); });
   }
