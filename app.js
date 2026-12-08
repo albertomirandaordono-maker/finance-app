@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.2";
+const APP_VERSION = "2.0.0-paso2b.3";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -225,6 +225,7 @@ async function viewSettings() {
   counts.mw = allTx.filter((t) => t.source === "mywallet").length;
   counts.gl = (await DB.all("balances")).filter((b) => b.source === "gl").length;
   counts.r4 = !!(await DB.get("meta", "r4-undo"));
+  counts.en = !!(await DB.get("meta", "en-undo"));
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
   const others = Object.keys(CURRENCIES).filter((c) => !S.currencies.includes(c));
   const nExp = parents("expense").length, nInc = parents("income").length;
@@ -304,6 +305,9 @@ async function viewSettings() {
       <button class="btn full" id="r4import">Importar fondos de Renta 4 (.xls)</button>
       <input type="file" id="r4file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
       ${counts.r4 ? `<button class="btn danger full" id="r4undo">Deshacer importación de Renta 4</button>` : ""}
+      <button class="btn full" id="enimport">Importar extractos de Endowus (PDF)</button>
+      <input type="file" id="enfile" accept=".pdf,.zip,application/pdf,application/zip" multiple hidden>
+      ${counts.en ? `<button class="btn danger full" id="enundo">Deshacer importación de Endowus</button>` : ""}
       ${counts.gl ? `<button class="btn danger full" id="glundo">Deshacer histórico de patrimonio (${counts.gl.toLocaleString("es-ES")} saldos)</button>` : ""}
       ${counts.mw ? `<button class="btn danger full" id="mwundo">Deshacer importación de My Wallet+ (${counts.mw.toLocaleString("es-ES")})</button>` : ""}
       <p class="hint">La copia es un archivo .json con todos tus datos. La exportación a CSV llegará en el paso 7.</p>
@@ -382,6 +386,9 @@ function bindSettings() {
   $("#r4import").onclick = () => $("#r4file").click();
   $("#r4file").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openR4Import(fs); };
   $("#r4undo") && ($("#r4undo").onclick = undoR4Import);
+  $("#enimport").onclick = () => $("#enfile").click();
+  $("#enfile").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openEndowusImport(fs); };
+  $("#enundo") && ($("#enundo").onclick = undoEndowusImport);
   $("#mwimport").onclick = () => $("#mwfile").click();
   $("#mwfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMwImport(f); };
   $("#mwundo") && ($("#mwundo").onclick = async () => {
@@ -2318,11 +2325,14 @@ async function viewPatrimonio() {
     <button class="btn primary full" id="patupd">Actualizar saldos</button>
     ${body}
     ${await r4Card(P)}
+    ${await enCard(P)}
     <h3>Cuentas</h3>
     ${Object.keys(KINDS).map((k) => { const r = accRows(k); return r ? `<p class="lbl">${KINDS[k]}</p><div class="card list">${r}</div>` : ""; }).join("")}
     <button class="btn full" id="pataddacc">Añadir cuenta</button>
     <button class="btn full" id="patr4">Importar fondos de Renta 4</button>
     <input type="file" id="patr4file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+    <button class="btn full" id="paten">Importar extractos de Endowus</button>
+    <input type="file" id="patenfile" accept=".pdf,.zip,application/pdf,application/zip" multiple hidden>
     ${P.accounts.some((a) => a.archived) ? `<p class="hint">${P.accounts.filter((a) => a.archived).length} cuenta(s) archivada(s): siguen contando en los meses en que tenían saldo.</p>` : ""}
   </section>`;
 }
@@ -2346,6 +2356,8 @@ function bindPatrimonio() {
   $$("[data-acc]").forEach((b) => (b.onclick = () => openAccountSheet(b.dataset.acc)));
   $("#patr4") && ($("#patr4").onclick = () => $("#patr4file").click());
   $("#patr4file") && ($("#patr4file").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openR4Import(fs); });
+  $("#paten") && ($("#paten").onclick = () => $("#patenfile").click());
+  $("#patenfile") && ($("#patenfile").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openEndowusImport(fs); });
   bindCharts();
 }
 
@@ -2428,11 +2440,12 @@ async function openAccountSheet(id) {
   const bal = (await DB.all("balances")).filter((b) => b.accountId === id).sort((x, y) => y.month.localeCompare(x.month));
   const r4 = await DB.get("meta", "r4"), funds = (r4?.funds || []).filter((f) => f.accountId === id);
   const PX = funds.length ? await loadPrices() : null;
+  const EN = await endowusGoals(), goals = EN ? EN.goals.filter((g) => g.accountId === id) : [];
   const d = $("#form");
   d.innerHTML = `<div class="sheet tall">
     <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cerrar</button><b>${esc(a.name)}</b><button type="button" class="linkbtn strong" data-act="edit">Editar</button></div>
     <p class="mute">${esc([a.institution, KINDS[a.kind], a.currency, a.tag].filter(Boolean).join(" · "))}</p>
-    ${funds.length ? positionsHtml(a, funds, bal, PX) : ""}
+    ${funds.length ? positionsHtml(a, funds, bal, PX) : goals.length ? endowusHtml(a, goals, EN.asOf, bal) : ""}
     ${bal.length ? `<p class="lbl">Valor a fin de mes</p>` : ""}
     ${bal.length ? `<div class="card list">${bal.map((b) => `<div class="balrow"><span>${capFirst(monthLong(b.month))}</span><span><b>${fmtMoney(b.value, a.currency)}</b>${b.flow ? `<span class="mute small">${b.flow > 0 ? "aportado" : "retirado"} ${fmtMoney(Math.abs(b.flow), a.currency)}</span>` : ""}</span><button class="x" data-delbal="${esc(b.id)}" aria-label="Borrar saldo de ${esc(monthLong(b.month))}">×</button></div>`).join("")}</div>`
       : `<p class="mute">Sin saldos todavía. Usa «Actualizar saldos».</p>`}
@@ -2822,6 +2835,165 @@ function positionsHtml(a, funds, bal, PX) {
       <div class="pos-main"><b>${esc(f.name)}</b><span class="mute small">${esc([f.category || CLS[f.cls], f.ter != null ? `gastos ${f.ter.toLocaleString("es-ES")} %` : ""].filter(Boolean).join(" · "))}</span>
         <span class="mute small">Aportado ${fmtMoney(f.cost, C)} desde ${monthShort(f.first.slice(0, 7))} ${f.first.slice(2, 4)} · ${Math.round((f.value / g.value) * 100)} % de la cuenta</span></div>
       <div class="pos-val"><b>${fmtMoney(f.value, C)}</b><span class="small ${f.gain >= 0 ? "pos" : "neg"}">${fmtMoney(f.gain, C, true)}</span><span class="small mute">${pctTxt(f.xirr)} al año</span></div></div>`).join("")}</div>`;
+}
+
+/* ---------- Endowus (monthly PDF statements) ---------- */
+// Every statement read is kept (meta "endowus".stmts, a few KB), so a new month can be added on its own later.
+// Default account for a goal: the account whose name shares a word with the goal's first words
+// (e.g. a goal "X - …" goes to an account called "Endowus X"); Endowus income goals go to a bond account.
+const enWords = (t) => norm(t).split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !/^(endowus|fund|the|and)$/.test(w));
+function enDefault(goalName, pool) {
+  const head = goalName.split(" - ").slice(0, 2).join(" "), gw = enWords(head);
+  const like = (a, b) => a.slice(0, 5) === b.slice(0, 5) || (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a)));
+  const scored = pool.map((a) => [a, enWords(a.name).filter((w) => gw.some((g) => like(g, w))).length]).filter(([, n]) => n).sort((x, y) => y[1] - x[1]);
+  if (scored.length) return scored[0][0];
+  if (/^(distribution|income)/i.test(goalName)) return pool.find((a) => /renta fija|bono|income|distrib/i.test(a.name)) || null;
+  return null;
+}
+const enPrefix = (name) => { const p = name.split(" - ")[0].trim(); return p.length < name.length ? p : name; };
+const enAcc = (g, map) => g.names.map((y) => map?.[y.k]).find(Boolean) || null;
+
+async function endowusGoals() {
+  const en = await DB.get("meta", "endowus"); if (!en?.stmts?.length) return null;
+  const M = EndowusImport.merge(en.stmts);
+  M.goals.forEach((g) => (g.accountId = enAcc(g, en.map)));
+  return M;
+}
+
+async function openEndowusImport(files) {
+  const bufs = [];
+  try {
+    for (const f of files) { const b = await f.arrayBuffer(); if (new Uint8Array(b, 0, 2)[0] === 0x50 && new Uint8Array(b, 0, 2)[1] === 0x4b) bufs.push(...(await EndowusImport.unzipPdfs(b))); else bufs.push(b); }
+  } catch { toast("No se pudo abrir el archivo"); return; }
+  if (!bufs.length) { toast("No hay extractos en PDF"); return; }
+  const got = [], bad = [];
+  for (let i = 0; i < bufs.length; i++) {
+    if (bufs.length > 1) toast(`Leyendo extracto ${i + 1} de ${bufs.length}…`);
+    try { got.push(await EndowusImport.read(bufs[i])); } catch (e) { bad.push(e.message || "Error"); }
+  }
+  if (!got.length) { toast(bad[0] || "No se pudo leer ningún extracto"); return; }
+  const prev = await DB.get("meta", "endowus");
+  const stmts = [...(prev?.stmts || []).filter((s) => !got.some((g) => g.month === s.month)), ...got].sort((a, b) => (a.month < b.month ? -1 : 1));
+  const M = EndowusImport.merge(stmts);
+  const accounts = await DB.all("accounts");
+  const sgd = accounts.filter((a) => a.kind === "invest" && a.currency === "SGD" && !a.archived);
+  const pool = sgd.some((a) => /endowus/i.test(a.name + " " + a.institution)) ? sgd.filter((a) => /endowus/i.test(a.name + " " + a.institution)) : sgd;
+  // Proposed account per goal: the one chosen last time, else an account sharing a word with the goal's name, else a new account.
+  const target = M.goals.map((g) => {
+    const was = enAcc(g, prev?.map); if (was && accounts.some((a) => a.id === was)) return was;
+    return enDefault(g.name, pool)?.id || "new";
+  });
+  const T = EndowusImport.groupSummary(M.goals, M.asOf);
+  const gaps = []; for (let m = M.months[0]; m < M.months[M.months.length - 1]; m = shiftMonth(m, 1)) if (!M.months.includes(m)) gaps.push(m);
+  const list = M.goals.map((g, i) => [g, i]).sort(([a], [b]) => enPrefix(a.name).localeCompare(enPrefix(b.name)) || b.value - a.value);
+  const fmtD = (iso) => parseISO(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+  const my = (m) => `${monthShort(m)} ${m.slice(2, 4)}`;
+  const d = $("#form");
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Endowus</b><span style="width:70px"></span></div>
+    <div class="card">
+      <p class="stat"><span>Valor a ${fmtD(M.asOf)}</span><b>${fmtMoney(T.value, "SGD")}</b></p>
+      <p class="stat"><span>Aportado (neto)</span><b>${fmtMoney(T.cost, "SGD")}</b></p>
+      <p class="stat"><span>Ganancia</span><b class="${T.gain >= 0 ? "pos" : "neg"}">${fmtMoney(T.gain, "SGD", true)}</b></p>
+      <p class="stat"><span>Al año (TIR)</span><b>${pctTxt(T.xirr)}</b></p>
+    </div>
+    <ul class="glnotes">
+      <li>${M.months.length} extracto${M.months.length > 1 ? "s" : ""}: de ${my(M.months[0])} a ${my(M.months[M.months.length - 1])}${prev?.stmts?.length ? ` (${got.length} nuevo${got.length > 1 ? "s" : ""} o actualizado${got.length > 1 ? "s" : ""}, el resto ya estaba)` : ""}.</li>
+      ${gaps.length ? `<li class="warnline">Faltan ${gaps.map(my).join(", ")}: esos meses se quedan como estaban.</li>` : ""}
+      ${bad.length ? `<li class="warnline">${bad.length} archivo${bad.length > 1 ? "s" : ""} no se pudo leer: ${esc([...new Set(bad)].join("; "))}.</li>` : ""}
+      <li>Elige en qué cuenta va cada objetivo. Los saldos de esas cuentas se <b>sustituyen</b> en los meses con extracto: valor a fin de mes y lo aportado (los dividendos que te pagan cuentan como ganancia).</li>
+    </ul>
+    <div class="card list">${list.map(([g, i]) => `<div class="glrow"><div class="glrow-head"><b>${esc(g.name)}</b><span class="mute small">${g.value ? fmtMoney(g.value, "SGD") : "cerrado"} · desde ${my(g.months[0].month)}</span></div>
+      <select class="field small" data-en="${i}">${pool.map((a) => `<option value="${esc(a.id)}" ${target[i] === a.id ? "selected" : ""}>→ ${esc(a.name)}</option>`).join("")}
+        <option value="new" ${target[i] === "new" ? "selected" : ""}>Crear cuenta «Endowus ${esc(enPrefix(g.name))}»</option></select></div>`).join("")}</div>
+    <button type="button" class="btn primary full" data-act="go">Importar</button></div>`;
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("[data-act=go]", d).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Importando…";
+    const choice = []; $$("[data-en]", d).forEach((s) => (choice[+s.dataset.en] = s.value));
+    const now = Date.now(), prevUndo = await DB.get("meta", "en-undo");
+    const undo = { key: "en-undo", balances: [...(prevUndo?.balances || [])], created: [...(prevUndo?.created || [])], prevMeta: prevUndo ? prevUndo.prevMeta : prev || null, at: now };
+    const made = {};
+    for (const [g, i] of M.goals.map((g, i) => [g, i])) {
+      if (choice[i] !== "new") { g.accountId = choice[i]; continue; }
+      const name = `Endowus ${enPrefix(g.name)}`;
+      if (!made[name]) {
+        made[name] = { id: "acc:" + uid(), name, institution: "Endowus", currency: "SGD", kind: "invest", tag: "", order: accounts.length + Object.keys(made).length, archived: false, createdAt: now, source: "endowus" };
+        await DB.put("accounts", made[name]); undo.created.push(made[name].id);
+      }
+      g.accountId = made[name].id;
+    }
+    const allBal = await DB.all("balances"), puts = [], dels = new Set(allBal.filter((b) => b.source === "endowus").map((b) => b.id));
+    for (const accId of [...new Set(M.goals.map((g) => g.accountId))]) {
+      const s = EndowusImport.groupSummary(M.goals.filter((g) => g.accountId === accId), M.asOf);
+      s.months.forEach((x) => {
+        const id = `${accId}|${x.month}`, old = allBal.find((b) => b.id === id);
+        if (old && old.source !== "endowus" && !undo.balances.some((b) => b.id === id)) undo.balances.push(old); // kept to undo
+        dels.delete(id); puts.push({ id, accountId: accId, month: x.month, value: x.value, flow: x.flow, source: "endowus", updatedAt: now });
+      });
+    }
+    await DB.delMany("balances", [...dels]); // months or accounts no longer given by the statements
+    await DB.putMany("balances", puts);
+    await DB.put("meta", undo);
+    const map = {}; M.goals.forEach((g) => g.names.forEach((y) => (map[y.k] = g.accountId)));
+    await DB.put("meta", { key: "endowus", stmts, map, asOf: M.asOf, importedAt: now });
+    d.close();
+    toast(`${M.goals.length} objetivos y ${puts.length.toLocaleString("es-ES")} saldos mensuales importados`);
+    pat.month = null; location.hash = "#patrimonio"; render();
+  };
+  d.showModal(); d.scrollTop = 0;
+}
+
+async function undoEndowusImport() {
+  const u = await DB.get("meta", "en-undo"); if (!u) return;
+  if (!(await confirmBox("Se quitan los saldos sacados de los extractos de Endowus y vuelven los que había antes.", "Deshacer", true))) return;
+  await DB.delMany("balances", (await DB.all("balances")).filter((b) => b.source === "endowus").map((b) => b.id));
+  await DB.putMany("balances", u.balances);
+  const bal = await DB.all("balances");
+  await DB.delMany("accounts", u.created.filter((id) => !bal.some((b) => b.accountId === id)));
+  if (u.prevMeta) await DB.put("meta", u.prevMeta); else await DB.del("meta", "endowus");
+  await DB.del("meta", "en-undo");
+  toast("Importación de Endowus deshecha"); render();
+}
+
+// Patrimonio: one line per account with Endowus goals, and the total.
+async function enCard(P) {
+  const M = await endowusGoals(); if (!M) return "";
+  const groups = P.accounts.map((a) => [a, M.goals.filter((g) => g.accountId === a.id)]).filter(([, l]) => l.length);
+  if (!groups.length) return "";
+  const line = (name, l, accId) => {
+    const s = EndowusImport.groupSummary(l, M.asOf), open = l.filter((g) => g.value > 0).length;
+    return `<button class="paccrow" ${accId ? `data-acc="${esc(accId)}"` : "disabled"}><span class="pacc-name"><b>${esc(name)}</b><span class="mute small">${open ? `${open} objetivo${open > 1 ? "s" : ""}` : "sin objetivos abiertos"} · aportado ${fmtMoney(s.cost, "SGD")}</span></span>
+      <span class="pacc-val"><b>${fmtMoney(s.value, "SGD")}</b><span class="small ${s.gain >= 0 ? "pos" : "neg"}">${fmtMoney(s.gain, "SGD", true).replace(" SGD", "")}</span><span class="small mute">${pctTxt(s.xirr)} al año</span></span></button>`;
+  };
+  const fmtD = parseISO(M.asOf).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+  return `<h3>Endowus · a ${fmtD}</h3>
+    <div class="card list">${groups.map(([a, l]) => line(a.name, l, a.id)).join("")}${groups.length > 1 ? line("Total Endowus", groups.flatMap(([, l]) => l), null) : ""}</div>
+    <p class="hint">Sale de los extractos mensuales. Ganancia = valor − lo aportado; los dividendos que te pagan cuentan como ganancia. Sube cada mes el extracto nuevo para ponerlo al día.</p>`;
+}
+
+// Account sheet for an account with Endowus goals: totals, month-end value vs. money put in, and one row per goal.
+function endowusHtml(a, goals, asOf, bal) {
+  const s = EndowusImport.groupSummary(goals, asOf), C = a.currency;
+  const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
+  let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
+  const n = months.length, every = Math.max(1, Math.ceil(n / 5));
+  const chart = n > 1 ? lineChart("poschart", {
+    n, cur: C, series: [{ key: "savings", name: "Valor", values: months.map((b) => b.value) }, { key: "prev", name: "Aportado", values: put }],
+    labelAt: (i) => (i % every === 0 ? `${monthShort(months[i].month)} ${months[i].month.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(months[i].month)),
+  }) : "";
+  const row = (g) => { const x = EndowusImport.groupSummary([g], asOf), f = g.months[0].month;
+    return `<div class="posrow"><div class="pos-main"><b>${esc(g.name)}</b><span class="mute small">Aportado ${fmtMoney(x.cost, C)} desde ${monthShort(f)} ${f.slice(2, 4)}${g.value ? ` · ${Math.round((g.value / s.value) * 100)} % de la cuenta` : " · cerrado"}</span></div>
+      <div class="pos-val"><b>${fmtMoney(g.value, C)}</b><span class="small ${x.gain >= 0 ? "pos" : "neg"}">${fmtMoney(x.gain, C, true)}</span>${g.value ? `<span class="small mute">${pctTxt(x.xirr)} al año</span>` : ""}</div></div>`; };
+  const open = goals.filter((g) => g.value > 0).sort((x, y) => y.value - x.value), closed = goals.filter((g) => !(g.value > 0));
+  return `<div class="kpis pkpis">
+      <div class="kpi"><span class="tl">Valor</span><b>${fmtMoney(s.value, C).replace(" " + C, "")}</b></div>
+      <div class="kpi"><span class="tl">Ganancia</span><b class="${s.gain >= 0 ? "pos" : "neg"}">${fmtMoney(s.gain, C, true).replace(" " + C, "")}</b></div>
+      <div class="kpi"><span class="tl">Al año (TIR)</span><b class="${(s.xirr || 0) >= 0 ? "pos" : "neg"}">${pctTxt(s.xirr)}</b></div></div>
+    <p class="hint">Aportado ${fmtMoney(s.cost, C)} · ganancia ${pctTxt(s.cost ? s.gain / s.cost : null)} sobre lo aportado.</p>
+    ${chart ? `<div class="card">${chart}<p class="hint">Valor a fin de mes frente a lo que has ido metiendo (de los extractos de Endowus).</p></div>` : ""}
+    <p class="lbl">Objetivos</p>
+    <div class="card list">${open.map(row).join("")}${closed.length ? closed.map(row).join("") : ""}</div>`;
 }
 
 async function undoGlImport() {
