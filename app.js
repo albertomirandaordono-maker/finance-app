@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.1";
+const APP_VERSION = "2.0.0-paso2b.2";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2427,11 +2427,12 @@ async function openAccountSheet(id) {
   const a = await DB.get("accounts", id); if (!a) return;
   const bal = (await DB.all("balances")).filter((b) => b.accountId === id).sort((x, y) => y.month.localeCompare(x.month));
   const r4 = await DB.get("meta", "r4"), funds = (r4?.funds || []).filter((f) => f.accountId === id);
+  const PX = funds.length ? await loadPrices() : null;
   const d = $("#form");
   d.innerHTML = `<div class="sheet tall">
     <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cerrar</button><b>${esc(a.name)}</b><button type="button" class="linkbtn strong" data-act="edit">Editar</button></div>
     <p class="mute">${esc([a.institution, KINDS[a.kind], a.currency, a.tag].filter(Boolean).join(" · "))}</p>
-    ${funds.length ? positionsHtml(a, funds, bal) : ""}
+    ${funds.length ? positionsHtml(a, funds, bal, PX) : ""}
     ${bal.length ? `<p class="lbl">Valor a fin de mes</p>` : ""}
     ${bal.length ? `<div class="card list">${bal.map((b) => `<div class="balrow"><span>${capFirst(monthLong(b.month))}</span><span><b>${fmtMoney(b.value, a.currency)}</b>${b.flow ? `<span class="mute small">${b.flow > 0 ? "aportado" : "retirado"} ${fmtMoney(Math.abs(b.flow), a.currency)}</span>` : ""}</span><button class="x" data-delbal="${esc(b.id)}" aria-label="Borrar saldo de ${esc(monthLong(b.month))}">×</button></div>`).join("")}</div>`
       : `<p class="mute">Sin saldos todavía. Usa «Actualizar saldos».</p>`}
@@ -2439,6 +2440,10 @@ async function openAccountSheet(id) {
   $("[data-act=cancel]", d).onclick = () => d.close();
   $("[data-act=edit]", d).onclick = () => { d.close(); openAccountForm(id); };
   $$("[data-delbal]", d).forEach((b) => (b.onclick = async () => { await DB.del("balances", b.dataset.delbal); b.closest(".balrow").remove(); render(); }));
+  $$("[data-prange]", d).forEach((b) => (b.onclick = () => {
+    posRange = b.dataset.prange; $$("[data-prange]", d).forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); });
+    $("#poswrap", d).innerHTML = posChart(); bindCharts();
+  }));
   bindCharts();
   d.showModal();
 }
@@ -2515,6 +2520,20 @@ async function loadIpc() {
   return IPC;
 }
 const ipcLast = (ipc) => Object.keys(ipc.data).sort().pop();
+
+// Daily prices of public index ETFs (prices.json, refreshed by a GitHub Action), for curves and benchmarks.
+let PRICES = null;
+async function loadPrices() {
+  if (PRICES) return PRICES;
+  let m = await DB.get("meta", "prices");
+  try {
+    const r = await fetch("prices.json", { cache: "no-cache" });
+    if (r.ok) { const j = await r.json(); if (j.series && (!m || j.last >= m.last)) { m = { key: "prices", ...j }; await DB.put("meta", m); } }
+  } catch { /* offline: use the stored copy */ }
+  PRICES = m && m.series ? Bench.prep(m) : null;
+  if (PRICES) PRICES._last = m.last;
+  return PRICES;
+}
 
 // Writes the month-end values of CPI-indexed accounts, from their reference month to the latest CPI.
 // A value typed by hand for a month (not auto) is left alone. Returns true if something changed.
@@ -2618,7 +2637,7 @@ async function openGlImport(file) {
 // meta "r4": { funds: [fund summaries + accountId], map: { isin: accountId }, asOf, importedAt }
 // meta "r4-undo": the month-end values the import replaced, the accounts it created or archived, to undo it.
 const CLS = { MM: "Monetario", RF: "Renta fija", MX: "Mixto", RV: "Renta variable" };
-const pctTxt = (x, d = 1) => (x == null || !isFinite(x) ? "—" : `${(x * 100).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d, signDisplay: "exceptZero" })} %`);
+const pctTxt = (x, d = 1) => (x == null || !isFinite(x) ? "—" : `${(x * 100).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d, signDisplay: "exceptZero" }).replace("-", "−")} %`);
 
 async function openR4Import(files) {
   let ops = null, cart = null;
@@ -2626,7 +2645,9 @@ async function openR4Import(files) {
     for (const f of files) { const r = await R4Import.read(await f.arrayBuffer()); if (r.kind === "ops") ops = r; else cart = r; }
   } catch (e) { toast(e.message || "No se pudo leer el archivo de Renta 4"); return; }
   if (!ops) { toast("Falta el archivo de operaciones (Extractos de fondos): súbelo junto con el de cartera"); return; }
+  const PX = await loadPrices();
   const funds = ops.funds.map((f) => R4Import.fundSummary(f, cart?.info[f.isin])).filter((f) => f.value > 0 || f.cost);
+  if (PX) funds.forEach((f) => (f.months = Bench.monthEnds(f, PX))); // month ends follow the fund's index between known prices
   const prev = await DB.get("meta", "r4"), accounts = await DB.all("accounts");
   const invest = accounts.filter((a) => a.kind === "invest" && a.currency === "EUR" && !a.archived);
   const find = (re) => invest.find((a) => /renta ?4/i.test(a.name + " " + a.institution) && re.test(a.name));
@@ -2649,7 +2670,7 @@ async function openR4Import(files) {
     </div>
     <ul class="glnotes">
       <li>Elige en qué cuenta va cada fondo. La app lo recuerda para la próxima vez.</li>
-      <li>Los saldos de esas cuentas se <b>sustituyen</b> desde la primera compra: lo aportado cada mes es exacto y el valor a fin de mes se calcula con las participaciones y el precio del fondo${cart ? "" : " (sube también «Mi cartera» para afinarlo y ver el tipo de cada fondo)"}.</li>
+      <li>Los saldos de esas cuentas se <b>sustituyen</b> desde la primera compra: lo aportado cada mes es exacto y el valor a fin de mes se calcula con las participaciones y el precio del fondo${PX ? " (entre compras, siguiendo el índice al que se parece)" : ""}${cart ? "" : " (sube también «Mi cartera» para afinarlo y ver el tipo de cada fondo)"}.</li>
       ${bonds ? `<li><label class="checkrow"><input type="checkbox" id="r4bonds" checked><span>Cerrar «${esc(bonds.name)}»<span class="mute small">Queda archivada: sigue contando en los meses en que tenía saldo.</span></span></label></li>` : ""}
       ${ops.unknown.length ? `<li>No sé leer estas operaciones y no se cuentan: ${esc(ops.unknown.join(", "))}.</li>` : ""}
     </ul>
@@ -2707,29 +2728,85 @@ async function undoR4Import() {
 // Patrimonio: one line per account with Renta 4 funds, and the total.
 async function r4Card(P) {
   const r4 = await DB.get("meta", "r4"); if (!r4?.funds?.length) return "";
+  const PX = await loadPrices();
   const groups = P.accounts.map((a) => [a, r4.funds.filter((f) => f.accountId === a.id)]).filter(([, l]) => l.length);
   if (!groups.length) return "";
-  const line = (name, l, accId) => {
+  const diffs = groups.map(([, l]) => benchDiff(l, PX)), totDiff = diffs.some((x) => x == null) ? null : diffs.reduce((s, x) => s + x, 0);
+  const line = (name, l, accId, diff) => {
     const g = R4Import.groupSummary(l);
     return `<button class="paccrow" ${accId ? `data-acc="${esc(accId)}"` : "disabled"}><span class="pacc-name"><b>${esc(name)}</b><span class="mute small">${l.length} fondo${l.length > 1 ? "s" : ""} · aportado ${fmtMoney(g.cost, "EUR")}</span></span>
-      <span class="pacc-val"><b>${fmtMoney(g.value, "EUR")}</b><span class="small ${g.gain >= 0 ? "pos" : "neg"}">${fmtMoney(g.gain, "EUR", true).replace(" EUR", "")}</span><span class="small mute">${pctTxt(g.xirr)} al año</span></span></button>`;
+      <span class="pacc-val"><b>${fmtMoney(g.value, "EUR")}</b><span class="small ${g.gain >= 0 ? "pos" : "neg"}">${fmtMoney(g.gain, "EUR", true).replace(" EUR", "")}</span><span class="small mute">${pctTxt(g.xirr)} al año</span>${vsBench(diff)}</span></button>`;
   };
   const fmtD = parseISO(r4.asOf).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
   return `<h3>Fondos de Renta 4 · a ${fmtD}</h3>
-    <div class="card list">${groups.map(([a, l]) => line(a.name, l, a.id)).join("")}${groups.length > 1 ? line("Total Renta 4", r4.funds, null) : ""}</div>
+    <div class="card list">${groups.map(([a, l], i) => line(a.name, l, a.id, diffs[i])).join("")}${groups.length > 1 ? line("Total Renta 4", r4.funds, null, totDiff) : ""}</div>
     <p class="hint">«Al año» es tu rentabilidad anual teniendo en cuenta cuándo metiste cada euro (TIR). Toca una cuenta para ver sus fondos y su evolución.</p>`;
 }
 
-// Account sheet: totals, value vs. money put in, and one row per fund.
-function positionsHtml(a, funds, bal) {
+// One line under an account in the Patrimonio card: today's value vs. the same money put in its benchmark.
+// Each account against its own benchmark; the total adds up the accounts (not one blended benchmark).
+function benchDiff(funds, PX) {
+  if (!PX) return null;
+  const c = Bench.curve(funds, PX), cmp = c && Bench.compare(c, Bench.weights(funds), PX); if (!cmp) return null;
+  const n = c.value.length - 1; return c.value[n] - cmp.same[n];
+}
+const vsBench = (diff) => (diff == null ? "" : `<span class="small ${diff >= 0 ? "pos" : "neg"}">${fmtMoney(diff, "EUR", true).replace(" EUR", "")} vs. benchmark</span>`);
+
+// Account sheet: totals, day-by-day value vs. money put in and vs. the benchmark, and one row per fund.
+let posRange = "all", posData = null;
+const RANGES = [["1m", "1M", 31], ["6m", "6M", 183], ["1y", "1A", 365], ["3y", "3A", 1096], ["all", "Todo", 0]];
+function posChart() {
+  const { c, cmp, C } = posData; const N = c.dn.length;
+  const days = RANGES.find((r) => r[0] === posRange)?.[2] || 0;
+  const i0 = days ? Math.max(0, c.dn.findIndex((d) => d >= c.dn[N - 1] - days)) : 0;
+  const idx = []; for (let i = i0; i < N; i++) idx.push(i);
+  const n = idx.length, every = Math.max(1, Math.ceil(n / 5));
+  const lab = (iso) => { const dt = parseISO(iso); return days && days <= 183 ? dt.toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : `${monthShort(iso.slice(0, 7))} ${iso.slice(2, 4)}`; };
+  const series = [{ key: "savings", name: "Valor", values: idx.map((i) => c.value[i]) }];
+  if (cmp) series.push({ key: "y3", name: "Mismo dinero en el benchmark", values: idx.map((i) => cmp.same[i]) });
+  series.push({ key: "prev", name: "Aportado", values: idx.map((i) => c.invested[i]) });
+  const chart = lineChart("poschart", { n, cur: C, series, labelAt: (k) => (k % every === 0 ? lab(c.days[idx[k]]) : ""),
+    tipTitle: (k) => parseISO(c.days[idx[k]]).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) });
+  const a = c.twr[i0], b = c.twr[N - 1], ba = cmp?.idx[i0], bb = cmp?.idx[N - 1];
+  const yrs = (c.dn[N - 1] - c.dn[i0]) / 365.25, ann = (r) => (yrs > 1.05 ? Math.pow(r, 1 / yrs) - 1 : r - 1);
+  const word = yrs > 1.05 ? " al año" : "";
+  return `${chart}<p class="hint">En este periodo, tus fondos: <b>${pctTxt(ann(b / a))}${word}</b>${cmp ? ` · su benchmark: <b>${pctTxt(ann(bb / ba))}${word}</b>` : ""}. No cuenta el dinero que metes, solo cómo se movieron.</p>`;
+}
+function positionsHtml(a, funds, bal, PX) {
   const g = R4Import.groupSummary(funds), C = a.currency;
-  const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
-  let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
-  const n = months.length, every = Math.max(1, Math.ceil(n / 5));
-  const chart = n > 1 ? lineChart("poschart", {
-    n, cur: C, series: [{ key: "savings", name: "Valor", values: months.map((b) => b.value) }, { key: "prev", name: "Aportado", values: put }],
-    labelAt: (i) => (i % every === 0 ? `${monthShort(months[i].month)} ${months[i].month.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(months[i].month)),
-  }) : "";
+  const c = PX ? Bench.curve(funds, PX) : null, w = Bench.weights(funds), cmp = c && Bench.compare(c, w, PX);
+  posData = c ? { c, cmp, C } : null; posRange = "all";
+  let chart = "";
+  if (c) chart = `<div class="chips scroll">${RANGES.map(([k, l]) => `<button type="button" class="chip ${k === posRange ? "on" : ""}" data-prange="${k}" aria-pressed="${k === posRange}">${l}</button>`).join("")}</div><div id="poswrap">${posChart()}</div>`;
+  else {
+    const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
+    let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
+    const n = months.length, every = Math.max(1, Math.ceil(n / 5));
+    chart = n > 1 ? lineChart("poschart", {
+      n, cur: C, series: [{ key: "savings", name: "Valor", values: months.map((b) => b.value) }, { key: "prev", name: "Aportado", values: put }],
+      labelAt: (i) => (i % every === 0 ? `${monthShort(months[i].month)} ${months[i].month.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(months[i].month)),
+    }) : "";
+  }
+  // Benchmark: what it is made of, returns over 1 and 3 years and since the start, and the same money in it.
+  let bench = "";
+  if (cmp) {
+    const N = c.dn.length - 1, desc = Object.entries(w).filter(([, x]) => x > 0.005).sort((x, y) => y[1] - x[1]).map(([k, x]) => `${Math.round(x * 100)} % ${Bench.NAMES[k] || k}`).join(" · ");
+    const rows = [["1 año", 365], ["3 años", 1096], ["Desde el inicio", 0]].map(([l, dd]) => {
+      const i0 = dd ? c.dn.findIndex((x) => x >= c.dn[N] - dd) : c.twr.findIndex((_, i) => c.value[i] > 0);
+      if (dd && c.dn[0] > c.dn[N] - dd + 7) return "";
+      const me = Bench.period(c.twr, c.dn, i0, N), bm = Bench.period(cmp.idx, c.dn, i0, N); if (!me || !bm) return "";
+      const v = (r) => (r.annual != null ? r.annual : r.total), dif = v(me) - v(bm);
+      return `<div class="brow"><span>${l}${me.annual != null && !dd ? ` <span class="mute small">(${me.yrs.toLocaleString("es-ES", { maximumFractionDigits: 1 })} años)</span>` : ""}</span><b>${pctTxt(v(me))}</b><b class="mute">${pctTxt(v(bm))}</b><b class="${dif >= 0 ? "pos" : "neg"}">${pctTxt(dif)}</b></div>`;
+    }).join("");
+    const diff = c.value[N] - cmp.same[N];
+    bench = `<p class="lbl">Comparado con su benchmark</p><div class="card">
+      <p class="mute small">${esc(desc)}</p>
+      <div class="brow head"><span></span><span>Tú</span><span>Benchmark</span><span>Diferencia</span></div>${rows}
+      <p class="hint">Al año cuando el periodo es de más de un año. Cuenta solo cómo lo hicieron tus fondos frente al mercado, no cuándo metiste el dinero.</p>
+      <p class="stat"><span>Si cada aportación hubiera ido al benchmark el mismo día</span><b>${fmtMoney(cmp.same[N], C)}</b></p>
+      <p class="stat"><span>Tú tienes</span><b>${fmtMoney(c.value[N], C)} <span class="${diff >= 0 ? "pos" : "neg"}">(${fmtMoney(diff, C, true)})</span></b></p>
+    </div>`;
+  }
   const byCls = {}; funds.forEach((f) => (byCls[f.cls || ""] = (byCls[f.cls || ""] || 0) + f.value));
   const sorted = [...funds].sort((x, y) => y.value - x.value);
   return `<div class="kpis pkpis">
@@ -2737,7 +2814,8 @@ function positionsHtml(a, funds, bal) {
       <div class="kpi"><span class="tl">Ganancia</span><b class="${g.gain >= 0 ? "pos" : "neg"}">${fmtMoney(g.gain, C, true).replace(" " + C, "")}</b></div>
       <div class="kpi"><span class="tl">Al año (TIR)</span><b class="${(g.xirr || 0) >= 0 ? "pos" : "neg"}">${pctTxt(g.xirr)}</b></div></div>
     <p class="hint">Aportado ${fmtMoney(g.cost, C)} · ganancia ${pctTxt(g.cost ? g.gain / g.cost : null)} sobre lo aportado.</p>
-    ${chart ? `<div class="card">${chart}<p class="hint">Valor a fin de mes frente a lo que has ido metiendo. Entre compras el precio es una estimación; las aportaciones son exactas.</p></div>` : ""}
+    ${chart ? `<div class="card">${chart}<p class="hint">${c ? "Día a día. Los precios de cada fondo entre compras siguen al índice que replica (una estimación muy cercana); las aportaciones son exactas." : "Valor a fin de mes frente a lo que has ido metiendo. Entre compras el precio es una estimación; las aportaciones son exactas."}</p></div>` : ""}
+    ${bench}
     ${Object.keys(byCls).length > 1 ? `<p class="lbl">Reparto</p><div class="card">${Object.entries(byCls).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<div class="pshare"><span>${esc(CLS[k] || "Otros")}</span><span class="pbar"><i style="width:${Math.max(1, (v / g.value) * 100).toFixed(1)}%"></i></span><b>${Math.round((v / g.value) * 100)}%</b><span class="mute">${fmtCompact(v)}</span></div>`).join("")}</div>` : ""}
     <p class="lbl">Fondos</p>
     <div class="card list">${sorted.map((f) => `<div class="posrow">

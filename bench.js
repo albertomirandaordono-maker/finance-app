@@ -1,0 +1,150 @@
+// Day-by-day value of investment accounts and comparison with market benchmarks.
+// Fund prices are only known on some days (each purchase, today's valuation, and the fund's 1/3/6/12-month returns).
+// Between two known prices the curve follows a public index that behaves like the fund (an ETF of the same market,
+// from prices.json) and is corrected so it lands exactly on the next known price. Index funds track their index
+// almost perfectly, so the daily curve is very close to the real one; for active funds it is a good approximation.
+window.Bench = (() => {
+  const DAY = 864e5;
+  const dnum = (iso) => Math.round(Date.parse(iso + "T00:00:00Z") / DAY);
+  const diso = (n) => new Date(n * DAY).toISOString().slice(0, 10);
+  const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ");
+
+  // prices.json → { key: { name, days: [day numbers], p: [prices] } }
+  function prep(prices) {
+    const S = {};
+    for (const [k, s] of Object.entries(prices?.series || {})) { const b = dnum(s.d0); S[k] = { key: k, name: s.name, days: s.t.map((t) => b + t), p: s.p }; }
+    return S;
+  }
+  // Last price on or before a day (null before the series starts).
+  function at(s, day) {
+    const d = s.days; if (!d.length || day < d[0]) return null;
+    let lo = 0, hi = d.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (d[m] <= day) lo = m; else hi = m - 1; }
+    return s.p[lo];
+  }
+
+  // Which public index a fund looks like, from its asset class and Morningstar category (no fund names in the code).
+  function proxyOf(f) {
+    const t = norm([f.category, f.area, f.name].join(" ")), c = f.cls;
+    if (c === "MM" || /monetari/.test(t)) return { estr: 1 };
+    if (c === "MX" || /mixto/.test(t)) return { acwi: 0.5, agg: 0.5 };
+    if (c === "RF" || /renta fija|bond|bono/.test(t)) return /emergent/.test(t) ? { embond: 1 } : /corto plazo|short/.test(t) ? { eur13: 1 } : { agg: 1 };
+    if (/oro|metales preciosos|gold/.test(t)) return { gold: 1 };
+    if (/india/.test(t)) return { india: 1 };
+    if (/pacifico|pacific|ex jap/.test(t)) return { pacxj: 1 }; // before Japan: "Pacific ex-Japan"
+    if (/japon|japan/.test(t)) return { japan: 1 };
+    if (/pequena|small/.test(t)) return { wsmall: 1 };
+    if (/usa|norteamerica|s p 500|us 500/.test(t)) return { sp500: 1 };
+    if (/europa|europe/.test(t)) return { europe: 1 };
+    if (/emergent/.test(t)) return { em: 1 };
+    if (/world|global/.test(t)) return { world: 1 };
+    return { acwi: 1 };
+  }
+  // The market a fund's money would sit in for the account's benchmark: equity → world equity (ACWI),
+  // short-term euro bonds → euro government 1-3 years, other bonds → global bonds, money market → €STR, mixed → half and half.
+  function benchOf(f) {
+    const t = norm([f.category, f.area].join(" ")), c = f.cls;
+    if (c === "MM" || /monetari/.test(t)) return { estr: 1 };
+    if (c === "MX") return { acwi: 0.5, agg: 0.5 };
+    if (c === "RF") return /corto plazo/.test(t) ? { eur13: 1 } : { agg: 1 };
+    return { acwi: 1 };
+  }
+  // Buy-and-hold value of a blend between two days (ratio), or null if a price is missing.
+  function blendRatio(S, w, d0, d1) {
+    let r = 0;
+    for (const [k, x] of Object.entries(w)) { const s = S[k]; if (!s) return null; const a = at(s, d0), b = at(s, d1); if (a == null || b == null) return null; r += x * (b / a); }
+    return r;
+  }
+
+  // Known prices of a fund (summary from R4Import): purchases, valuation and the ones implied by its returns.
+  function anchors(f) {
+    const pts = f.ops.filter((o) => o[2] > 0).map((o) => [dnum(o[0]), o[2]]);
+    if (f.nav > 0 && f.asOf) {
+      const end = dnum(f.asOf); pts.push([end, f.nav]);
+      const back = (m) => { const d = new Date(f.asOf + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() - m); return Math.round(d.getTime() / DAY); };
+      const r = f.ret;
+      if (r) {
+        [["m1", 1], ["m3", 3], ["m6", 6], ["y1", 12]].forEach(([k, m]) => { if (r[k] != null) pts.push([back(m), f.nav / (1 + r[k] / 100)]); });
+        if (r.ytd != null) pts.push([dnum(`${+f.asOf.slice(0, 4) - 1}-12-31`), f.nav / (1 + r.ytd / 100)]);
+      }
+    }
+    const m = new Map(); pts.sort((a, b) => a[0] - b[0]).forEach(([d, n]) => { if (!m.has(d)) m.set(d, n); });
+    return [...m];
+  }
+  // Price function of a fund: day number → estimated price.
+  function navFn(f, S) {
+    const A = anchors(f), w = proxyOf(f);
+    return (d) => {
+      if (!A.length) return null;
+      if (d <= A[0][0]) return A[0][1];
+      const last = A[A.length - 1];
+      if (d >= last[0]) { const r = blendRatio(S, w, last[0], d); return last[1] * (r ?? 1); }
+      let i = 1; while (A[i][0] < d) i++;
+      const [a, na] = A[i - 1], [b, nb] = A[i], f0 = (d - a) / (b - a);
+      const rd = blendRatio(S, w, a, d), rb = blendRatio(S, w, a, b);
+      if (rd == null || rb == null) return Math.exp(Math.log(na) + f0 * (Math.log(nb) - Math.log(na))); // no index data: steady growth
+      return na * rd * Math.pow(nb / na / rb, f0);
+    };
+  }
+
+  // Day-by-day series of a group of funds from the first purchase to the valuation date.
+  // days: trading days of the world index plus any day with money in or out.
+  function curve(funds, S) {
+    const fl = funds.filter((f) => f.ops.length); if (!fl.length) return null;
+    const start = Math.min(...fl.map((f) => dnum(f.ops[0][0]))), end = Math.max(...fl.map((f) => dnum(f.asOf)));
+    const grid = new Set((S.acwi?.days || []).filter((d) => d >= start && d <= end));
+    fl.forEach((f) => f.ops.forEach((o) => grid.add(dnum(o[0])))); grid.add(start); grid.add(end);
+    const days = [...grid].sort((a, b) => a - b);
+    const navs = fl.map((f) => navFn(f, S)), ptr = fl.map(() => 0), units = fl.map(() => 0);
+    const value = [], flow = [], invested = []; let inv = 0;
+    days.forEach((d) => {
+      let v = 0, fw = 0;
+      fl.forEach((f, j) => {
+        while (ptr[j] < f.ops.length && dnum(f.ops[ptr[j]][0]) <= d) { units[j] += f.ops[ptr[j]][1]; fw += f.ops[ptr[j]][3]; ptr[j]++; }
+        if (units[j] > 1e-9) v += d >= dnum(f.asOf) && f.nav ? units[j] * f.nav : units[j] * navs[j](d);
+      });
+      inv += fw; value.push(v); flow.push(fw); invested.push(inv);
+    });
+    // Time-weighted return index: what 1 € invested at the start would be worth (money in/out does not count).
+    const twr = []; let idx = 1;
+    days.forEach((d, i) => { if (i && value[i - 1] > 0) idx *= (value[i] - flow[i]) / value[i - 1]; twr.push(idx); });
+    return { days: days.map(diso), dn: days, value, flow, invested, twr };
+  }
+
+  // Benchmark of a group: blend of markets weighted by today's value of each fund, rebalanced daily.
+  function weights(funds) {
+    const w = {}, tot = funds.reduce((s, f) => s + (f.value || 0), 0) || 1;
+    funds.forEach((f) => Object.entries(benchOf(f)).forEach(([k, x]) => (w[k] = (w[k] || 0) + (x * (f.value || 0)) / tot)));
+    return w;
+  }
+  // Benchmark index on the curve's days, and what the same money put in on the same days would be worth in it.
+  function compare(c, w, S) {
+    const keys = Object.keys(w).filter((k) => S[k]); if (!c || !keys.length) return null;
+    const idx = []; let I = 1;
+    c.dn.forEach((d, i) => {
+      if (i) { let r = 0; keys.forEach((k) => { const a = at(S[k], c.dn[i - 1]), b = at(S[k], d); r += w[k] * (a && b ? b / a : 1); }); I *= r / keys.reduce((s, k) => s + w[k], 0); }
+      idx.push(I);
+    });
+    let u = 0; const same = c.dn.map((_, i) => { u += c.flow[i] / idx[i]; return u * idx[i]; });
+    return { idx, same };
+  }
+  // Return between two positions of an index series, annualised when longer than a year.
+  function period(series, dn, i0, i1) {
+    if (i0 < 0 || i1 <= i0 || !(series[i0] > 0)) return null;
+    const r = series[i1] / series[i0], yrs = (dn[i1] - dn[i0]) / 365.25;
+    return { total: r - 1, annual: yrs > 1 ? Math.pow(r, 1 / yrs) - 1 : null, yrs };
+  }
+  // Month-end values of one fund with the daily price function (better than a straight line between purchases).
+  function monthEnds(f, S) {
+    const nav = navFn(f, S), end = f.asOf;
+    return f.months.map((x) => {
+      const [y, m] = x.month.split("-").map(Number), last = `${x.month}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`;
+      const day = last < end ? last : end;
+      const units = f.ops.filter((o) => o[0] <= day).reduce((s, o) => s + o[1], 0);
+      const v = day === end && f.nav ? units * f.nav : units * nav(dnum(day));
+      return { ...x, value: Math.round(v * 100) / 100 };
+    });
+  }
+  const NAMES = { acwi: "MSCI ACWI (bolsa mundial)", agg: "bonos globales", eur13: "bonos euro 1-3 años", estr: "€STR (monetario)" };
+  return { prep, at, proxyOf, benchOf, navFn, curve, weights, compare, period, monthEnds, dnum, diso, NAMES };
+})();
