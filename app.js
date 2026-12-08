@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.13";
+const APP_VERSION = "2.0.0-paso2b.1";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -224,6 +224,7 @@ async function viewSettings() {
   counts.ml = allTx.filter((t) => t.source === "moneylover").length;
   counts.mw = allTx.filter((t) => t.source === "mywallet").length;
   counts.gl = (await DB.all("balances")).filter((b) => b.source === "gl").length;
+  counts.r4 = !!(await DB.get("meta", "r4-undo"));
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
   const others = Object.keys(CURRENCIES).filter((c) => !S.currencies.includes(c));
   const nExp = parents("expense").length, nInc = parents("income").length;
@@ -300,6 +301,9 @@ async function viewSettings() {
       <input type="file" id="mwfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
       <button class="btn full" id="glimport">Importar histórico de patrimonio (Excel)</button>
       <input type="file" id="glfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+      <button class="btn full" id="r4import">Importar fondos de Renta 4 (.xls)</button>
+      <input type="file" id="r4file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+      ${counts.r4 ? `<button class="btn danger full" id="r4undo">Deshacer importación de Renta 4</button>` : ""}
       ${counts.gl ? `<button class="btn danger full" id="glundo">Deshacer histórico de patrimonio (${counts.gl.toLocaleString("es-ES")} saldos)</button>` : ""}
       ${counts.mw ? `<button class="btn danger full" id="mwundo">Deshacer importación de My Wallet+ (${counts.mw.toLocaleString("es-ES")})</button>` : ""}
       <p class="hint">La copia es un archivo .json con todos tus datos. La exportación a CSV llegará en el paso 7.</p>
@@ -375,6 +379,9 @@ function bindSettings() {
   $("#glimport").onclick = () => $("#glfile").click();
   $("#glfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openGlImport(f); };
   $("#glundo") && ($("#glundo").onclick = undoGlImport);
+  $("#r4import").onclick = () => $("#r4file").click();
+  $("#r4file").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openR4Import(fs); };
+  $("#r4undo") && ($("#r4undo").onclick = undoR4Import);
   $("#mwimport").onclick = () => $("#mwfile").click();
   $("#mwfile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openMwImport(f); };
   $("#mwundo") && ($("#mwundo").onclick = async () => {
@@ -1017,13 +1024,13 @@ function stackChart(id, { labels, stacks, legend, tips, every = 1 }) {
 
 // Cumulative line chart with a crosshair. series: [{ key, name, values[] }] (null = no data yet).
 // The first series is the current period (accent colour, end dot); the others are context in grey.
-function lineChart(id, { n, series, labelAt, tipTitle }) {
+function lineChart(id, { n, series, labelAt, tipTitle, cur: money = null }) {
   const W = 360, H = 190, L = 44, R = 10, T = 12, Bm = 24, pw = W - L - R, ph = H - T - Bm;
   const vals = series.flatMap((s) => s.values.filter((v) => v != null));
   const hi = Math.max(0, ...vals), lowest = Math.min(0, ...vals);
   const max = niceMax(hi), lo = lowest < 0 ? -niceMax(-lowest) : 0;
   const x = (i) => L + (n > 1 ? (i * pw) / (n - 1) : pw / 2), y = (v) => T + ph - ((v - lo) / (max - lo)) * ph;
-  CHARTS[id] = { kind: "line", n, series, tipTitle, L, pw, T, ph, W, H, max, lo };
+  CHARTS[id] = { kind: "line", n, series, tipTitle, L, pw, T, ph, W, H, max, lo, cur: money };
   // A negative tick too close to 0 would overlap it: then leave it out.
   let svg = (lo < 0 ? (y(lo) - y(0) < 14 ? [0, max] : [lo, 0, max]) : [0, max / 2, max]).map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${fmtCompact(v)}</text>`).join("");
   for (let i = 0; i < n; i++) { const l = labelAt(i); if (l) svg += `<text class="tick" x="${x(i)}" y="${H - 7}" text-anchor="middle">${esc(l)}</text>`; }
@@ -1097,7 +1104,7 @@ function bindCharts() {
         if (v == null) { d.setAttribute("visibility", "hidden"); return; }
         d.setAttribute("cx", X); d.setAttribute("cy", c.T + c.ph - ((v - (c.lo || 0)) / (c.max - (c.lo || 0))) * c.ph); d.setAttribute("visibility", "visible");
       });
-      showTip(box, (X / c.W) * r.width, { title: c.tipTitle(i), rows: c.series.map((s) => [s.key, s.name, s.values[i] == null ? "—" : fmtMoney(s.values[i], S.baseCurrency)]) });
+      showTip(box, (X / c.W) * r.width, { title: c.tipTitle(i), rows: c.series.map((s) => [s.key, s.name, s.values[i] == null ? "—" : fmtMoney(s.values[i], c.cur || S.baseCurrency)]) });
     };
     h.addEventListener("pointermove", move); h.addEventListener("pointerdown", move);
   });
@@ -2310,9 +2317,12 @@ async function viewPatrimonio() {
     ${monthsNav}
     <button class="btn primary full" id="patupd">Actualizar saldos</button>
     ${body}
+    ${await r4Card(P)}
     <h3>Cuentas</h3>
     ${Object.keys(KINDS).map((k) => { const r = accRows(k); return r ? `<p class="lbl">${KINDS[k]}</p><div class="card list">${r}</div>` : ""; }).join("")}
     <button class="btn full" id="pataddacc">Añadir cuenta</button>
+    <button class="btn full" id="patr4">Importar fondos de Renta 4</button>
+    <input type="file" id="patr4file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
     ${P.accounts.some((a) => a.archived) ? `<p class="hint">${P.accounts.filter((a) => a.archived).length} cuenta(s) archivada(s): siguen contando en los meses en que tenían saldo.</p>` : ""}
   </section>`;
 }
@@ -2334,6 +2344,8 @@ function bindPatrimonio() {
   $("#pprev") && ($("#pprev").onclick = () => { pat.month = shiftMonth(pat.month, -1); render(); });
   $("#pnext") && ($("#pnext").onclick = () => { pat.month = shiftMonth(pat.month, 1); render(); });
   $$("[data-acc]").forEach((b) => (b.onclick = () => openAccountSheet(b.dataset.acc)));
+  $("#patr4") && ($("#patr4").onclick = () => $("#patr4file").click());
+  $("#patr4file") && ($("#patr4file").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openR4Import(fs); });
   bindCharts();
 }
 
@@ -2414,16 +2426,20 @@ async function openAccountForm(id) {
 async function openAccountSheet(id) {
   const a = await DB.get("accounts", id); if (!a) return;
   const bal = (await DB.all("balances")).filter((b) => b.accountId === id).sort((x, y) => y.month.localeCompare(x.month));
+  const r4 = await DB.get("meta", "r4"), funds = (r4?.funds || []).filter((f) => f.accountId === id);
   const d = $("#form");
   d.innerHTML = `<div class="sheet tall">
     <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cerrar</button><b>${esc(a.name)}</b><button type="button" class="linkbtn strong" data-act="edit">Editar</button></div>
     <p class="mute">${esc([a.institution, KINDS[a.kind], a.currency, a.tag].filter(Boolean).join(" · "))}</p>
+    ${funds.length ? positionsHtml(a, funds, bal) : ""}
+    ${bal.length ? `<p class="lbl">Valor a fin de mes</p>` : ""}
     ${bal.length ? `<div class="card list">${bal.map((b) => `<div class="balrow"><span>${capFirst(monthLong(b.month))}</span><span><b>${fmtMoney(b.value, a.currency)}</b>${b.flow ? `<span class="mute small">${b.flow > 0 ? "aportado" : "retirado"} ${fmtMoney(Math.abs(b.flow), a.currency)}</span>` : ""}</span><button class="x" data-delbal="${esc(b.id)}" aria-label="Borrar saldo de ${esc(monthLong(b.month))}">×</button></div>`).join("")}</div>`
       : `<p class="mute">Sin saldos todavía. Usa «Actualizar saldos».</p>`}
   </div>`;
   $("[data-act=cancel]", d).onclick = () => d.close();
   $("[data-act=edit]", d).onclick = () => { d.close(); openAccountForm(id); };
   $$("[data-delbal]", d).forEach((b) => (b.onclick = async () => { await DB.del("balances", b.dataset.delbal); b.closest(".balrow").remove(); render(); }));
+  bindCharts();
   d.showModal();
 }
 
@@ -2596,6 +2612,138 @@ async function openGlImport(file) {
     if (await syncFx()) render();
   };
   d.showModal(); d.scrollTop = 0;
+}
+
+/* ---------- Renta 4: fund positions from the website's .xls files ---------- */
+// meta "r4": { funds: [fund summaries + accountId], map: { isin: accountId }, asOf, importedAt }
+// meta "r4-undo": the month-end values the import replaced, the accounts it created or archived, to undo it.
+const CLS = { MM: "Monetario", RF: "Renta fija", MX: "Mixto", RV: "Renta variable" };
+const pctTxt = (x, d = 1) => (x == null || !isFinite(x) ? "—" : `${(x * 100).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d, signDisplay: "exceptZero" })} %`);
+
+async function openR4Import(files) {
+  let ops = null, cart = null;
+  try {
+    for (const f of files) { const r = await R4Import.read(await f.arrayBuffer()); if (r.kind === "ops") ops = r; else cart = r; }
+  } catch (e) { toast(e.message || "No se pudo leer el archivo de Renta 4"); return; }
+  if (!ops) { toast("Falta el archivo de operaciones (Extractos de fondos): súbelo junto con el de cartera"); return; }
+  const funds = ops.funds.map((f) => R4Import.fundSummary(f, cart?.info[f.isin])).filter((f) => f.value > 0 || f.cost);
+  const prev = await DB.get("meta", "r4"), accounts = await DB.all("accounts");
+  const invest = accounts.filter((a) => a.kind === "invest" && a.currency === "EUR" && !a.archived);
+  const find = (re) => invest.find((a) => /renta ?4/i.test(a.name + " " + a.institution) && re.test(a.name));
+  const defMon = find(/monetari/i), defFon = find(/fondos/i);
+  // Proposed account per fund: the one chosen last time, else money-market → «…monetario», the rest → «…fondos».
+  const target = funds.map((f) => prev?.map?.[f.isin] && accounts.some((a) => a.id === prev.map[f.isin]) ? prev.map[f.isin]
+    : (f.cls === "MM" && defMon ? defMon.id : defFon ? defFon.id : "new"));
+  const bonds = accounts.find((a) => !a.archived && /renta ?4/i.test(a.name + " " + a.institution) && /bonos/i.test(a.name));
+  const T = funds.reduce((s, f) => ({ v: s.v + f.value, c: s.c + f.cost }), { v: 0, c: 0 });
+  const order = ["MM", "RF", "MX", "RV", ""];
+  const list = funds.map((f, i) => [f, i]).sort(([a], [b]) => order.indexOf(a.cls) - order.indexOf(b.cls) || b.value - a.value);
+  const fmtD = (iso) => parseISO(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+  const d = $("#form");
+  d.innerHTML = `<div class="sheet tall">
+    <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cancelar</button><b>Fondos de Renta 4</b><span style="width:70px"></span></div>
+    <div class="card">
+      <p class="stat"><span>Valor a ${fmtD(ops.asOf)}</span><b>${fmtMoney(T.v, "EUR")}</b></p>
+      <p class="stat"><span>Aportado</span><b>${fmtMoney(T.c, "EUR")}</b></p>
+      <p class="stat"><span>Ganancia</span><b class="${T.v >= T.c ? "pos" : "neg"}">${fmtMoney(T.v - T.c, "EUR", true)}</b></p>
+    </div>
+    <ul class="glnotes">
+      <li>Elige en qué cuenta va cada fondo. La app lo recuerda para la próxima vez.</li>
+      <li>Los saldos de esas cuentas se <b>sustituyen</b> desde la primera compra: lo aportado cada mes es exacto y el valor a fin de mes se calcula con las participaciones y el precio del fondo${cart ? "" : " (sube también «Mi cartera» para afinarlo y ver el tipo de cada fondo)"}.</li>
+      ${bonds ? `<li><label class="checkrow"><input type="checkbox" id="r4bonds" checked><span>Cerrar «${esc(bonds.name)}»<span class="mute small">Queda archivada: sigue contando en los meses en que tenía saldo.</span></span></label></li>` : ""}
+      ${ops.unknown.length ? `<li>No sé leer estas operaciones y no se cuentan: ${esc(ops.unknown.join(", "))}.</li>` : ""}
+    </ul>
+    <div class="card list">${list.map(([f, i]) => `<div class="glrow"><div class="glrow-head"><b>${esc(f.name)}</b><span class="mute small">${esc([CLS[f.cls] || "", fmtMoney(f.value, "EUR")].filter(Boolean).join(" · "))}</span></div>
+      <select class="field small" data-r4="${i}">${invest.map((a) => `<option value="${esc(a.id)}" ${target[i] === a.id ? "selected" : ""}>→ ${esc(a.name)}</option>`).join("")}
+        <option value="new" ${target[i] === "new" ? "selected" : ""}>Crear cuenta «Renta4 fondos»</option></select></div>`).join("")}</div>
+    <button type="button" class="btn primary full" data-act="go">Importar</button></div>`;
+  $("[data-act=cancel]", d).onclick = () => d.close();
+  $("[data-act=go]", d).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Importando…";
+    const choice = []; $$("[data-r4]", d).forEach((s) => (choice[+s.dataset.r4] = s.value)); // by fund, not by screen order
+    const now = Date.now();
+    const undo = { key: "r4-undo", balances: [], created: [], archived: [], prevMeta: prev || null, at: now };
+    let newAcc = null;
+    funds.forEach((f, i) => {
+      if (choice[i] === "new") {
+        newAcc ||= { id: "acc:" + uid(), name: "Renta4 fondos", institution: "Renta4", currency: "EUR", kind: "invest", tag: "", order: accounts.length, archived: false, createdAt: now, source: "r4" };
+        f.accountId = newAcc.id;
+      } else f.accountId = choice[i];
+    });
+    if (newAcc) { await DB.put("accounts", newAcc); undo.created.push(newAcc.id); }
+    const allBal = await DB.all("balances"), puts = [], dels = [];
+    for (const accId of [...new Set(funds.map((f) => f.accountId))]) {
+      const g = R4Import.groupSummary(funds.filter((f) => f.accountId === accId));
+      const from = g.months[0]?.month, to = g.months[g.months.length - 1]?.month;
+      // Replace whatever the account had from the first purchase on (keeping a copy to undo).
+      allBal.filter((b) => b.accountId === accId && b.month >= from && b.month <= to).forEach((b) => { undo.balances.push(b); dels.push(b.id); });
+      g.months.forEach((x) => puts.push({ id: `${accId}|${x.month}`, accountId: accId, month: x.month, value: x.value, flow: x.flow, source: "r4", updatedAt: now }));
+    }
+    await DB.delMany("balances", dels);
+    await DB.putMany("balances", puts);
+    if (bonds && $("#r4bonds", d)?.checked) { await DB.put("accounts", { ...bonds, archived: true }); undo.archived.push(bonds.id); }
+    await DB.put("meta", undo);
+    await DB.put("meta", { key: "r4", funds, map: Object.fromEntries(funds.map((f) => [f.isin, f.accountId])), asOf: ops.asOf, importedAt: now, withCartera: !!cart });
+    d.close();
+    toast(`${funds.length} fondos y ${puts.length.toLocaleString("es-ES")} saldos mensuales importados`);
+    pat.month = null; location.hash = "#patrimonio"; render();
+  };
+  d.showModal(); d.scrollTop = 0;
+}
+
+async function undoR4Import() {
+  const u = await DB.get("meta", "r4-undo"); if (!u) return;
+  if (!(await confirmBox("Se quitan los saldos calculados con Renta 4 y vuelven los que había antes de importar.", "Deshacer", true))) return;
+  const r4 = (await DB.all("balances")).filter((b) => b.source === "r4");
+  await DB.delMany("balances", r4.map((b) => b.id));
+  await DB.putMany("balances", u.balances);
+  await DB.delMany("accounts", u.created);
+  for (const id of u.archived) { const a = await DB.get("accounts", id); if (a) await DB.put("accounts", { ...a, archived: false }); }
+  if (u.prevMeta) await DB.put("meta", u.prevMeta); else await DB.del("meta", "r4");
+  await DB.del("meta", "r4-undo");
+  toast("Importación de Renta 4 deshecha"); render();
+}
+
+// Patrimonio: one line per account with Renta 4 funds, and the total.
+async function r4Card(P) {
+  const r4 = await DB.get("meta", "r4"); if (!r4?.funds?.length) return "";
+  const groups = P.accounts.map((a) => [a, r4.funds.filter((f) => f.accountId === a.id)]).filter(([, l]) => l.length);
+  if (!groups.length) return "";
+  const line = (name, l, accId) => {
+    const g = R4Import.groupSummary(l);
+    return `<button class="paccrow" ${accId ? `data-acc="${esc(accId)}"` : "disabled"}><span class="pacc-name"><b>${esc(name)}</b><span class="mute small">${l.length} fondo${l.length > 1 ? "s" : ""} · aportado ${fmtMoney(g.cost, "EUR")}</span></span>
+      <span class="pacc-val"><b>${fmtMoney(g.value, "EUR")}</b><span class="small ${g.gain >= 0 ? "pos" : "neg"}">${fmtMoney(g.gain, "EUR", true).replace(" EUR", "")}</span><span class="small mute">${pctTxt(g.xirr)} al año</span></span></button>`;
+  };
+  const fmtD = parseISO(r4.asOf).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+  return `<h3>Fondos de Renta 4 · a ${fmtD}</h3>
+    <div class="card list">${groups.map(([a, l]) => line(a.name, l, a.id)).join("")}${groups.length > 1 ? line("Total Renta 4", r4.funds, null) : ""}</div>
+    <p class="hint">«Al año» es tu rentabilidad anual teniendo en cuenta cuándo metiste cada euro (TIR). Toca una cuenta para ver sus fondos y su evolución.</p>`;
+}
+
+// Account sheet: totals, value vs. money put in, and one row per fund.
+function positionsHtml(a, funds, bal) {
+  const g = R4Import.groupSummary(funds), C = a.currency;
+  const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
+  let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
+  const n = months.length, every = Math.max(1, Math.ceil(n / 5));
+  const chart = n > 1 ? lineChart("poschart", {
+    n, cur: C, series: [{ key: "savings", name: "Valor", values: months.map((b) => b.value) }, { key: "prev", name: "Aportado", values: put }],
+    labelAt: (i) => (i % every === 0 ? `${monthShort(months[i].month)} ${months[i].month.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(months[i].month)),
+  }) : "";
+  const byCls = {}; funds.forEach((f) => (byCls[f.cls || ""] = (byCls[f.cls || ""] || 0) + f.value));
+  const sorted = [...funds].sort((x, y) => y.value - x.value);
+  return `<div class="kpis pkpis">
+      <div class="kpi"><span class="tl">Valor</span><b>${fmtMoney(g.value, C).replace(" " + C, "")}</b></div>
+      <div class="kpi"><span class="tl">Ganancia</span><b class="${g.gain >= 0 ? "pos" : "neg"}">${fmtMoney(g.gain, C, true).replace(" " + C, "")}</b></div>
+      <div class="kpi"><span class="tl">Al año (TIR)</span><b class="${(g.xirr || 0) >= 0 ? "pos" : "neg"}">${pctTxt(g.xirr)}</b></div></div>
+    <p class="hint">Aportado ${fmtMoney(g.cost, C)} · ganancia ${pctTxt(g.cost ? g.gain / g.cost : null)} sobre lo aportado.</p>
+    ${chart ? `<div class="card">${chart}<p class="hint">Valor a fin de mes frente a lo que has ido metiendo. Entre compras el precio es una estimación; las aportaciones son exactas.</p></div>` : ""}
+    ${Object.keys(byCls).length > 1 ? `<p class="lbl">Reparto</p><div class="card">${Object.entries(byCls).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<div class="pshare"><span>${esc(CLS[k] || "Otros")}</span><span class="pbar"><i style="width:${Math.max(1, (v / g.value) * 100).toFixed(1)}%"></i></span><b>${Math.round((v / g.value) * 100)}%</b><span class="mute">${fmtCompact(v)}</span></div>`).join("")}</div>` : ""}
+    <p class="lbl">Fondos</p>
+    <div class="card list">${sorted.map((f) => `<div class="posrow">
+      <div class="pos-main"><b>${esc(f.name)}</b><span class="mute small">${esc([f.category || CLS[f.cls], f.ter != null ? `gastos ${f.ter.toLocaleString("es-ES")} %` : ""].filter(Boolean).join(" · "))}</span>
+        <span class="mute small">Aportado ${fmtMoney(f.cost, C)} desde ${monthShort(f.first.slice(0, 7))} ${f.first.slice(2, 4)} · ${Math.round((f.value / g.value) * 100)} % de la cuenta</span></div>
+      <div class="pos-val"><b>${fmtMoney(f.value, C)}</b><span class="small ${f.gain >= 0 ? "pos" : "neg"}">${fmtMoney(f.gain, C, true)}</span><span class="small mute">${pctTxt(f.xirr)} al año</span></div></div>`).join("")}</div>`;
 }
 
 async function undoGlImport() {

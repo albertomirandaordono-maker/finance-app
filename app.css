@@ -489,3 +489,8 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .sugg-main{display:flex;flex-direction:column;min-width:0}
 .sugg-main b,.sugg-main .mute{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sugg-main .mute{font-size:13px}
+.posrow{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.posrow:last-child{border-bottom:0}
+.pos-main{display:flex;flex-direction:column;min-width:0;gap:2px}
+.pos-val{display:flex;flex-direction:column;align-items:flex-end;text-align:right;flex:none;gap:2px}
+.pacc-val .small.pos,.pacc-val .small.neg{font-weight:600}
