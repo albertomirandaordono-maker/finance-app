@@ -1,4 +1,4 @@
-# Downloads daily prices of public index ETFs listed in EUR (Yahoo Finance, adjusted close = with dividends)
+# Downloads daily prices of public index ETFs (most listed in EUR, a few in SGD) (Yahoo Finance, adjusted close = with dividends)
 # and writes prices.json. Used to draw the day-by-day curve of investment accounts and to compare them with
 # market benchmarks. Run every weekday by .github/workflows/prices.yml. Only public market data; nothing personal.
 import json, sys, time, urllib.request, datetime as dt
@@ -19,6 +19,9 @@ SERIES = {
     "eur13": ("IBCA.DE", "Bonos del Estado euro 1-3 años"),
     "embond": ("IUS7.DE", "Bonos emergentes"),
     "estr": ("XEON.DE", "€STR (monetario euro)"),
+    "sgdbond": ("A35.SI", "Bonos de Singapur (ABF, en SGD)"),
+    "sgdmm": ("MMS.SI", "Monetario en SGD"),
+    "sti": ("ES3.SI", "Bolsa de Singapur (STI, en SGD)"),
     "eursgd": ("EURSGD=X", "Euro en dólares de Singapur (tipo de cambio)"),
 }
 START = dt.date(2020, 1, 1)
@@ -55,5 +58,5 @@ for key, (ticker, name) in SERIES.items():
     print(f"{key:7} {ticker:9} {cur} {days[0]} – {days[-1]} ({len(days)} días)")
     time.sleep(0.5)
 last = max((dt.date.fromisoformat(s["d0"]) + dt.timedelta(days=s["t"][-1])).isoformat() for s in series.values())
-json.dump({"source": "Yahoo Finance (ETFs en EUR, cierre ajustado)", "last": last, "series": series},
+json.dump({"source": "Yahoo Finance (ETFs, cierre ajustado)", "last": last, "series": series},
           open("prices.json", "w"), ensure_ascii=False, separators=(",", ":"))

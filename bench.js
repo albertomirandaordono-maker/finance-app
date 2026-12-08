@@ -12,7 +12,7 @@ window.Bench = (() => {
   // prices.json → { key: { name, days: [day numbers], p: [prices] } }
   function prep(prices) {
     const S = {};
-    for (const [k, s] of Object.entries(prices?.series || {})) { const b = dnum(s.d0); S[k] = { key: k, name: s.name, days: s.t.map((t) => b + t), p: s.p }; }
+    for (const [k, s] of Object.entries(prices?.series || {})) { const b = dnum(s.d0); S[k] = { key: k, name: s.name, cur: s.cur || "EUR", days: s.t.map((t) => b + t), p: s.p }; }
     return S;
   }
   // Last price on or before a day (null before the series starts).
@@ -42,19 +42,23 @@ window.Bench = (() => {
   }
   // The market a fund's money would sit in for the account's benchmark: equity → world equity (ACWI),
   // short-term euro bonds → euro government 1-3 years, other bonds → global bonds, money market → €STR, mixed → half and half.
-  function benchOf(f) {
-    const t = norm([f.category, f.area].join(" ")), c = f.cls;
-    if (c === "MM" || /monetari/.test(t)) return { estr: 1 };
+  // In an SGD account, money market → SGD money market, and bond funds in SGD that are not hedged → Singapore bonds.
+  function benchOf(f, cur) {
+    const t = norm([f.category, f.area].join(" ")), c = f.cls, n = norm(f.fund || f.name || "");
+    if (c === "MM" || /monetari/.test(t)) return cur === "SGD" ? { sgdmm: 1 } : { estr: 1 };
     if (c === "MX") return { acwi: 0.5, agg: 0.5 };
-    if (c === "RF") return /corto plazo/.test(t) ? { eur13: 1 } : { agg: 1 };
+    if (c === "RF") return cur === "SGD" && /\bsgd\b/.test(n) && !/hedged/.test(n) ? { sgdbond: 1 } : /corto plazo/.test(t) ? { eur13: 1 } : { agg: 1 };
     return { acwi: 1 };
   }
-  // The index ETFs are in euros. For an account in Singapore dollars, unhedged equity moves with the exchange rate too
-  // (EUR/SGD); bonds and money market are taken as hedged to the account's currency, and so are funds that say "hedged".
+  // Most index ETFs are in euros, a few in SGD. Unhedged equity in another currency moves with the exchange rate too
+  // (EUR/SGD); the euro bond and money-market ETFs are taken as hedged to the account's currency, and so are funds
+  // that say "hedged". Accounts in other currencies: no conversion.
   const HEDGED = new Set(["agg", "eur13", "estr", "embond"]);
   function fxRatio(S, k, d0, d1, cur, hedged) {
-    if (cur !== "SGD" || hedged || HEDGED.has(k)) return 1;
-    const s = S.eursgd; if (!s) return 1; const a = at(s, d0), b = at(s, d1); return a && b ? b / a : 1;
+    const sc = S[k]?.cur || "EUR";
+    if (!cur || hedged || HEDGED.has(k) || sc === cur) return 1;
+    const s = S.eursgd; if (!s) return 1; const a = at(s, d0), b = at(s, d1); if (!a || !b) return 1;
+    return sc === "EUR" && cur === "SGD" ? b / a : sc === "SGD" && cur === "EUR" ? a / b : 1;
   }
   // Buy-and-hold value of a blend between two days (ratio), or null if a price is missing.
   function blendRatio(S, w, d0, d1, cur, hedged) {
@@ -119,10 +123,10 @@ window.Bench = (() => {
   }
 
   // Benchmark of a group: blend of markets weighted by today's value of each fund, rebalanced daily.
-  function weights(funds) {
+  function weights(funds, cur) {
     const w = {}, tot = funds.reduce((s, f) => s + (f.value || 0), 0);
     const share = (f) => (tot > 0 ? (f.value || 0) / tot : 1 / funds.length); // nothing left today: all count the same
-    funds.forEach((f) => Object.entries(benchOf(f)).forEach(([k, x]) => (w[k] = (w[k] || 0) + x * share(f))));
+    funds.forEach((f) => Object.entries(benchOf(f, cur)).forEach(([k, x]) => (w[k] = (w[k] || 0) + x * share(f))));
     return w;
   }
   // Benchmark index on the curve's days, and what the same money put in on the same days would be worth in it.
@@ -189,6 +193,25 @@ window.Bench = (() => {
     days.forEach((d, i) => { if (i && value[i - 1] > 0) idx *= (value[i] - flow[i]) / value[i - 1]; twr.push(idx); });
     return { days: days.map(diso), dn: days, value, flow, invested, twr };
   }
-  const NAMES = { acwi: "MSCI ACWI (bolsa mundial)", agg: "bonos globales", eur13: "bonos euro 1-3 años", estr: "€STR (monetario)" };
-  return { prep, at, proxyOf, benchOf, navFn, curve, monthsCurve, weights, compare, period, monthEnds, dnum, diso, NAMES };
+  const NAMES = { acwi: "MSCI ACWI (bolsa mundial)", world: "MSCI World (países desarrollados)", sp500: "S&P 500", europe: "MSCI Europe", em: "MSCI Emergentes",
+    agg: "bonos globales", eur13: "bonos euro 1-3 años", estr: "€STR (monetario euro)", sgdbond: "bonos de Singapur", sgdmm: "monetario SGD", sti: "bolsa de Singapur (STI)" };
+  // Benchmarks the user can choose for an account ("auto" = from the account's funds).
+  const PRESETS = [
+    ["auto", "Automático (según tus fondos)", null],
+    ["acwi", "Bolsa mundial (MSCI ACWI)", { acwi: 1 }],
+    ["world", "Países desarrollados (MSCI World)", { world: 1 }],
+    ["sp500", "EE. UU. (S&P 500)", { sp500: 1 }],
+    ["europe", "Europa (MSCI Europe)", { europe: 1 }],
+    ["em", "Emergentes (MSCI EM)", { em: 1 }],
+    ["sti", "Singapur (STI)", { sti: 1 }],
+    ["8020", "80 % bolsa mundial · 20 % bonos", { acwi: 0.8, agg: 0.2 }],
+    ["6040", "60 % bolsa mundial · 40 % bonos", { acwi: 0.6, agg: 0.4 }],
+    ["4060", "40 % bolsa mundial · 60 % bonos", { acwi: 0.4, agg: 0.6 }],
+    ["agg", "Bonos globales", { agg: 1 }],
+    ["sgdbond", "Bonos de Singapur (SGD)", { sgdbond: 1 }],
+    ["sgdmm", "Monetario SGD", { sgdmm: 1 }],
+    ["eur13", "Bonos euro 1-3 años", { eur13: 1 }],
+    ["estr", "Monetario euro (€STR)", { estr: 1 }],
+  ];
+  return { prep, at, proxyOf, benchOf, navFn, curve, monthsCurve, weights, compare, period, monthEnds, dnum, diso, NAMES, PRESETS };
 })();

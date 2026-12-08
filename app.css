@@ -499,3 +499,6 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .brow>span:first-child{text-align:left}
 .brow.head{font-size:12px;color:var(--mute);padding-top:4px}
 .brow:last-of-type{border-bottom:0}
+
+.benchsel { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.benchsel select { flex: 1; min-width: 0; }
