@@ -28,7 +28,7 @@ window.Bench = (() => {
     const t = norm([f.category, f.area, f.name].join(" ")), c = f.cls;
     if (c === "MM" || /monetari/.test(t)) return { estr: 1 };
     if (c === "MX" || /mixto/.test(t)) return { acwi: 0.5, agg: 0.5 };
-    if (c === "RF" || /renta fija|bond|bono/.test(t)) return /emergent|emerging|frontier/.test(t) ? { embond: 1 } : /corto plazo|short|united sgd/.test(t) ? { eur13: 1 } : { agg: 1 };
+    if (c === "RF" || /renta fija|bond|bono/.test(t)) return /emergent|emerging|frontier/.test(t) ? { embond: 1 } : /corto plazo|short/.test(t) ? { eur13: 1 } : { agg: 1 };
     if (/oro|metales preciosos|gold/.test(t)) return { gold: 1 };
     if (/india/.test(t)) return { india: 1 };
     if (/pacifico|pacific|ex jap/.test(t)) return { pacxj: 1 }; // before Japan: "Pacific ex-Japan"
