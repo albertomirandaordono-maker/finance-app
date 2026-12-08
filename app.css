@@ -482,3 +482,10 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .later>summary>span:first-child::after{content:" ▾";color:var(--mute)}
 .later[open]>summary>span:first-child::after{content:" ▴"}
 .later h3,.later .card.list{opacity:.85}
+.sugg{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.sugg:empty{display:none}
+.sugg-it{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid var(--line);background:var(--soft);border-radius:12px;padding:8px 10px;color:inherit;font:inherit}
+.sugg-it .txic{width:32px;height:32px;flex:none}
+.sugg-main{display:flex;flex-direction:column;min-width:0}
+.sugg-main b,.sugg-main .mute{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sugg-main .mute{font-size:13px}

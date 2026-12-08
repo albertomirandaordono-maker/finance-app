@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2a.12";
+const APP_VERSION = "2.0.0-paso2a.13";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -707,14 +707,15 @@ function openTxForm(t) {
       <input id="f-amt" class="field amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(draft.amount)}">
       <div class="chips cur">${curs.map((c) => `<button type="button" class="chip ${c === draft.currency ? "on" : ""}" data-cur="${c}">${c}</button>`).join("")}</div>
       <div id="fxbox"></div>
+      <label class="lbl" for="f-note">Concepto <span class="opt">(opcional)</span></label>
+      <input id="f-note" class="field" autocomplete="off" autocapitalize="sentences" maxlength="120" placeholder="p. ej. Kopi McPherson" value="${esc(draft.note)}">
+      <div id="sugg" class="sugg"></div>
       <label class="lbl" for="f-date">Fecha</label>
       <input id="f-date" class="field" type="date" value="${esc(draft.date)}">
       <p class="lbl">Categoría</p>
       <div class="chips">${cats.map((c) => `<button type="button" class="chip ${c.id === draft.categoryId ? "on" : ""}" data-catpick="${esc(c.id)}">${CAT_ICONS(c.id)}${esc(c.name)}</button>`).join("")}</div>
       ${subs.length ? `<p class="lbl">Subcategoría <span class="opt">(opcional)</span></p>
       <div class="chips">${subs.map((c) => `<button type="button" class="chip ${c.id === draft.subId ? "on" : ""}" data-subpick="${esc(c.id)}">${esc(c.name)}</button>`).join("")}</div>` : ""}
-      <label class="lbl" for="f-note">Nota <span class="opt">(opcional)</span></label>
-      <input id="f-note" class="field" autocomplete="off" maxlength="120" placeholder="p. ej. cena con amigos" value="${esc(draft.note)}">
       ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
       <button type="button" class="btn primary full" data-act="save" data-nosnd>Guardar</button>
       ${isNew ? "" : `<div class="row2"><button type="button" class="btn" data-act="dup">Duplicar</button><button type="button" class="btn danger" data-act="del">Borrar</button></div>`}
@@ -724,7 +725,9 @@ function openTxForm(t) {
       draft.date = e.target.value; drawFx();
       if (draft.currency !== S.baseCurrency && draft.date && !FX.rate(draft.currency, S.baseCurrency, draft.date)) syncFx({ extraDate: draft.date });
     };
-    $("#f-note", d).oninput = (e) => (draft.note = e.target.value);
+    $("#f-note", d).oninput = (e) => { draft.note = e.target.value; drawSugg(); };
+    // Leaving the field with a concept typed exactly as before picks its category (if none chosen yet).
+    $("#f-note", d).onchange = () => { const m = memo && memo.get(norm(draft.note.trim())); if (m && !draft.categoryId) applyMemo(m, false); };
     $$("[data-type]", d).forEach((b) => (b.onclick = () => { if (draft.type !== b.dataset.type) { draft.type = b.dataset.type; draft.categoryId = draft.subId = null; draw(); } }));
     $$("[data-cur]", d).forEach((b) => (b.onclick = () => { draft.currency = b.dataset.cur; draft.manualBase = draft.manualRate = null; draw(); }));
     $$("[data-catpick]", d).forEach((b) => (b.onclick = () => { if (draft.categoryId !== b.dataset.catpick) { draft.categoryId = b.dataset.catpick; draft.subId = null; error = ""; draw(); } }));
@@ -735,6 +738,52 @@ function openTxForm(t) {
     $("[data-act=dup]", d) && ($("[data-act=dup]", d).onclick = () => { d.close(); openTxForm({ ...draft, amount: parseAmount(draft.amount), date: todayISO() }); });
     $("[data-act=del]", d) && ($("[data-act=del]", d).onclick = del);
     drawFx();
+  }
+
+  // Predictive concepts: every past concept, with how often and how recently it was used, and what it was
+  // filed under the last time (type, category, subcategory, amount, currency).
+  let memo = null;
+  DB.all("transactions").then((all) => {
+    const m = new Map();
+    all.sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0)).forEach((x) => {
+      const note = (x.note || "").trim(); if (!note || x.id === t.id) return;
+      const k = norm(note), e = m.get(k) || { n: 0 };
+      m.set(k, { ...e, n: e.n + 1, note, last: x.date, type: x.type, categoryId: x.categoryId, subId: x.subId, amount: x.amount, currency: x.currency });
+    });
+    memo = m; drawSugg();
+  });
+  function matches(q) {
+    q = norm(q.trim()); if (!memo || q.length < 2) return [];
+    const now = Date.now(), out = [];
+    for (const [k, e] of memo) {
+      if (k === q && draft.categoryId === e.categoryId) continue; // already filled in
+      const starts = k.startsWith(q), word = !starts && k.split(/[\s\-/·,.]+/).some((w) => w.startsWith(q));
+      if (!starts && !word) continue;
+      if (!CATS.some((c) => c.id === e.categoryId && !c.archived)) continue;
+      const days = (now - parseISO(e.last)) / 864e5;
+      out.push({ e, score: (starts ? 2 : 1) * Math.log2(1 + e.n) * (1 / (1 + days / 60)) });
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, 4).map((o) => o.e);
+  }
+  function drawSugg() {
+    const box = $("#sugg", d); if (!box) return;
+    const list = matches(draft.note);
+    box.innerHTML = list.map((e, i) => `<button type="button" class="sugg-it" data-sugg="${i}">
+      <span class="txic ${tintClass(e.categoryId)}">${CAT_ICONS(e.categoryId)}</span>
+      <span class="sugg-main"><b>${esc(e.note)}</b><span class="mute">${esc([catName(e.categoryId), e.subId ? catName(e.subId) : ""].filter(Boolean).join(" › "))} · ${esc(fmtMoney(e.type === "income" ? e.amount : -e.amount, e.currency, e.type === "income"))}</span></span>
+    </button>`).join("");
+    $$("[data-sugg]", box).forEach((b) => (b.onclick = () => applyMemo(list[+b.dataset.sugg], true)));
+  }
+  // Fill the form from a past concept: text, type and category always; amount and currency only if
+  // no amount is written yet (a different price can still be typed over it).
+  function applyMemo(e, full) {
+    if (full) draft.note = e.note;
+    draft.type = e.type; draft.categoryId = e.categoryId; draft.subId = CATS.some((c) => c.id === e.subId && !c.archived) ? e.subId : null;
+    if (full && !(parseAmount(draft.amount) > 0)) {
+      draft.amount = Number.isInteger(e.amount) ? String(e.amount) : num2(e.amount);
+      if (draft.currency !== e.currency) { draft.currency = e.currency; draft.manualBase = draft.manualRate = null; }
+    }
+    error = ""; const st = d.scrollTop; draw(); d.scrollTop = st;
   }
 
   // Conversion preview under the amount, and the manual override.
