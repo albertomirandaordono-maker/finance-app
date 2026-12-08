@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.8";
+const APP_VERSION = "2.0.0-paso2b.9";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2427,7 +2427,6 @@ async function openAccountForm(id) {
     const index = kind === "property" && series && idxv > 0 && /^\d{4}-\d{2}$/.test(idxm) ? { series, month: idxm, value: idxv, ...(check ? { check } : {}) } : null;
     if (kind === "property" && series && !index) { toast("Pon el valor de referencia y el mes"); return; }
     if (index && !(await loadIndex(series))?.data?.[idxm]) { toast("No hay dato del índice para ese mes"); return; }
-    if (check && !(await loadIndex(series))?.data?.[ckm]) { toast("Aún no hay dato del índice para el mes de la valoración: usa uno anterior"); return; }
     const cost = kind === "property" ? parseAmount(String(f.get("cost") || "")) : NaN;
     const rec = { ...a, id: id || "acc:" + uid(), name, institution: String(f.get("institution")).trim(), currency: f.get("currency"), kind, tag: f.get("tag"),
       order: id ? a.order : all.length, archived: !!a.archived, createdAt: a.createdAt || Date.now(), index, cost: cost > 0 ? cost : null };
@@ -2608,7 +2607,10 @@ async function ensureIndexed() {
     want.set(m0, v0);
     // With a later valuation (check): the path keeps the index's shape but is bent so it lands on that valuation,
     // and from then on follows the index from it.
-    const ck = a.index.check, i1 = ck && ck.month > m0 ? ipc.data[ck.month] : null;
+    // If the index has no data yet for the valuation's month, it is pinned to the latest month that has it
+    // (and moves to its own month once that data arrives).
+    const ck0 = a.index.check, ckM = ck0 && Object.keys(ipc.data).filter((m) => m <= ck0.month).sort().pop();
+    const ck = ck0 && ckM > m0 ? { ...ck0, month: ckM } : null, i1 = ck ? ipc.data[ck.month] : null;
     const nMonths = (x, y) => (+y.slice(0, 4) - +x.slice(0, 4)) * 12 + (+y.slice(5) - +x.slice(5));
     const bend = i1 && i0 ? ck.value / ((v0 * i1) / i0) : 1;
     const valAtM = (m) => {
