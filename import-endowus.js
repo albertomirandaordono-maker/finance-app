@@ -62,13 +62,16 @@ window.EndowusImport = (() => {
   async function read(buf) {
     const L = await pdfjs();
     const doc = await L.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
-    const pages = [];
-    for (let n = 1; n <= Math.min(doc.numPages, 40); n++) {
+    const pages = [], hold = [];
+    for (let n = 1; n <= Math.min(doc.numPages, 50); n++) {
       const p = lines((await (await doc.getPage(n)).getTextContent()).items);
-      if (p.some((l, i) => /^Aggregated asset allocation/i.test(l.text) && /^This section shows/i.test(p[i + 1]?.text || ""))) break; // the goals summary ends here
+      // After the goals summary comes the list of funds held ("Aggregated asset allocation"); nothing else is needed after it.
+      if (p.some((l, i) => /^Aggregated asset allocation/i.test(l.text) && p.slice(i + 1, i + 3).some((x) => /^This section shows/i.test(x.text)))) { hold.push(p); continue; }
+      if (hold.length) break;
       pages.push(p);
     }
     const st = parse(pages);
+    st.funds = holdings(hold);
     // Old layout: distributions paid out and fees paid from cash are on each goal's own page (found through the index on page 1).
     if (st.layout === "old") {
       const toc = [];
@@ -90,6 +93,27 @@ window.EndowusImport = (() => {
     doc.destroy();
     return st;
   }
+  // Funds held at the month end: name, asset class (RV equity, RF bonds, MX mixed, MM money market), funding source and value.
+  function holdings(pages) {
+    const out = [], ISIN = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+    for (const p of pages) {
+      const its = p.flatMap((l) => l.items), cx = its.find((i) => /^Asset class$/i.test(i.s))?.x, sx = its.find((i) => /^Funding/i.test(i.s))?.x;
+      if (cx == null || sx == null) continue;
+      const iH = p.findIndex((l) => l.items.some((i) => /^Fund name$/i.test(i.s)));
+      let row = null;
+      for (const l of p.slice(iH + 1)) {
+        if (/^Page \d|@/.test(l.text) || l.items.some((i) => /^Page$/.test(i.s))) continue;
+        const name = l.items.filter((i) => i.x < cx - 5 && !ISIN.test(i.s)).map((i) => i.s).join(" ");
+        const cls = l.items.filter((i) => i.x >= cx - 5 && i.x < sx - 5).map((i) => i.s).join(" ");
+        const src = l.items.find((i) => Math.abs(i.x - sx) < 20 && /[A-Za-z]/.test(i.s));
+        if (l.vals.length && src) { row = { name, cls, source: src.s, value: l.vals[l.vals.length - 1] }; out.push(row); }
+        else if (row && !l.vals.length && !/^(Due to|Note|\*)/i.test(l.text) && l.text.length < 90) { if (name) row.name += " " + name; if (cls) row.cls += " " + cls; }
+      }
+    }
+    const C = (t) => (/equit/i.test(t) ? "RV" : /fixed|bond/i.test(t) ? "RF" : /multi|mixed|balanced/i.test(t) ? "MX" : /money|cash/i.test(t) ? "MM" : "");
+    return out.map((r) => ({ name: r.name.replace(/\s+/g, " ").trim(), cls: C(r.cls), source: r.source, value: r.value }));
+  }
+
   function parse(pages) {
     if (!pages.some((p) => p.some((l) => /Endowus|Goals summary|All Investment Goals/i.test(l.text)))) throw new Error("No parece un extracto de Endowus");
     if (pages.some((p) => p.some((l) => /Display currency:/i.test(l.text) && !/Singapore Dollar/i.test(l.text)))) throw new Error("El extracto tiene que estar en dólares de Singapur (SGD)");
@@ -130,6 +154,28 @@ window.EndowusImport = (() => {
     goals.forEach((g) => { const l = g.months[g.months.length - 1]; g.value = l.month === lastM ? l.value : 0; g.id = g.names.map((y) => y.k).sort((a, b) => b.length - a.length)[0]; });
     return { goals, months, asOf: lastM ? byMonth.get(lastM).asOf : null };
   }
+  // Each goal's fund (name, asset class, hedged or not): the fund whose month-end value is exactly the goal's,
+  // or, when two goals share a fund, the fund whose name shares most words with the goal's.
+  function classify(goals, stmts) {
+    const words = (t) => key(t).split(/[^a-z0-9&]+/).filter((w) => w.length >= 2 && !/^(fund|index|sgd|dist|the|and|hedged|srs|cash|ie)$/.test(w));
+    const all = stmts.flatMap((s) => s.funds || []);
+    goals.forEach((g) => {
+      const votes = new Map();
+      g.months.forEach((x) => { if (!(x.value > 0)) return; const st = stmts.find((s) => s.month === x.month);
+        (st?.funds || []).filter((f) => Math.abs(f.value - x.value) < 0.015).forEach((f) => votes.set(f.name, (votes.get(f.name) || 0) + 1)); });
+      let name = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!name) {
+        const gw = g.names.flatMap((y) => words(y.k.split(" - ").slice(1).join(" ") || y.k));
+        // Score: words in common, minus a little for each word of the fund's name that the goal does not have.
+        const sc = [...new Set(all.map((f) => f.name))].map((n) => { const fw = words(n), hit = fw.filter((w) => gw.some((v) => w.startsWith(v) || v.startsWith(w))).length; return [n, hit ? hit - 0.1 * (fw.length - hit) : 0]; }).sort((a, b) => b[1] - a[1]);
+        if (sc[0]?.[1]) name = sc[0][0];
+      }
+      const f = all.find((x) => x.name === name);
+      g.fund = name || null; g.cls = f?.cls || (/liquid|monetar|cash/i.test(g.id) ? "MM" : ""); g.hedged = /hedged/i.test(name || "");
+    });
+    return goals;
+  }
+
   // A group of goals: month-end value and money in/out, total put in, gain and money-weighted return.
   function groupSummary(goals, asOf) {
     const by = new Map();
@@ -159,5 +205,5 @@ window.EndowusImport = (() => {
     }
     return out;
   }
-  return { read, parse, merge, groupSummary, lines, unzipPdfs };
+  return { read, parse, merge, classify, groupSummary, lines, unzipPdfs };
 })();

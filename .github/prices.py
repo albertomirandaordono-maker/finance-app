@@ -19,6 +19,7 @@ SERIES = {
     "eur13": ("IBCA.DE", "Bonos del Estado euro 1-3 años"),
     "embond": ("IUS7.DE", "Bonos emergentes"),
     "estr": ("XEON.DE", "€STR (monetario euro)"),
+    "eursgd": ("EURSGD=X", "Euro en dólares de Singapur (tipo de cambio)"),
 }
 START = dt.date(2020, 1, 1)
 

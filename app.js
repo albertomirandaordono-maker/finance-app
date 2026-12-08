@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.3";
+const APP_VERSION = "2.0.0-paso2b.4";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2445,7 +2445,7 @@ async function openAccountSheet(id) {
   d.innerHTML = `<div class="sheet tall">
     <div class="sheet-top"><button type="button" class="linkbtn" data-act="cancel">Cerrar</button><b>${esc(a.name)}</b><button type="button" class="linkbtn strong" data-act="edit">Editar</button></div>
     <p class="mute">${esc([a.institution, KINDS[a.kind], a.currency, a.tag].filter(Boolean).join(" · "))}</p>
-    ${funds.length ? positionsHtml(a, funds, bal, PX) : goals.length ? endowusHtml(a, goals, EN.asOf, bal) : ""}
+    ${funds.length ? positionsHtml(a, funds, bal, PX) : goals.length ? endowusHtml(a, goals, EN, bal, await loadPrices()) : ""}
     ${bal.length ? `<p class="lbl">Valor a fin de mes</p>` : ""}
     ${bal.length ? `<div class="card list">${bal.map((b) => `<div class="balrow"><span>${capFirst(monthLong(b.month))}</span><span><b>${fmtMoney(b.value, a.currency)}</b>${b.flow ? `<span class="mute small">${b.flow > 0 ? "aportado" : "retirado"} ${fmtMoney(Math.abs(b.flow), a.currency)}</span>` : ""}</span><button class="x" data-delbal="${esc(b.id)}" aria-label="Borrar saldo de ${esc(monthLong(b.month))}">×</button></div>`).join("")}</div>`
       : `<p class="mute">Sin saldos todavía. Usa «Actualizar saldos».</p>`}
@@ -2763,7 +2763,12 @@ function benchDiff(funds, PX) {
   const c = Bench.curve(funds, PX), cmp = c && Bench.compare(c, Bench.weights(funds), PX); if (!cmp) return null;
   const n = c.value.length - 1; return c.value[n] - cmp.same[n];
 }
-const vsBench = (diff) => (diff == null ? "" : `<span class="small ${diff >= 0 ? "pos" : "neg"}">${fmtMoney(diff, "EUR", true).replace(" EUR", "")} vs. benchmark</span>`);
+const vsBench = (diff, cur = "EUR") => (diff == null ? "" : `<span class="small ${diff >= 0 ? "pos" : "neg"}">${fmtMoney(diff, cur, true).replace(" " + cur, "")} vs. benchmark</span>`);
+function enBenchDiff(goals, asOf, PX) {
+  if (!PX) return null;
+  const c = Bench.monthsCurve(goals, PX, "SGD", asOf), cmp = c && Bench.compare(c, Bench.weights(goals), PX, "SGD"); if (!cmp) return null;
+  const n = c.value.length - 1; return c.value[n] - cmp.same[n];
+}
 
 // Account sheet: totals, day-by-day value vs. money put in and vs. the benchmark, and one row per fund.
 let posRange = "all", posData = null;
@@ -2785,12 +2790,34 @@ function posChart() {
   const word = yrs > 1.05 ? " al año" : "";
   return `${chart}<p class="hint">En este periodo, tus fondos: <b>${pctTxt(ann(b / a))}${word}</b>${cmp ? ` · su benchmark: <b>${pctTxt(ann(bb / ba))}${word}</b>` : ""}. No cuenta el dinero que metes, solo cómo se movieron.</p>`;
 }
+// Benchmark: what it is made of, returns over 1 and 3 years and since the start, and the same money in it.
+function benchHtml(c, cmp, w, C) {
+  if (!cmp) return "";
+  const N = c.dn.length - 1, desc = Object.entries(w).filter(([, x]) => x > 0.005).sort((x, y) => y[1] - x[1]).map(([k, x]) => `${Math.round(x * 100)} % ${Bench.NAMES[k] || k}`).join(" · ");
+  const rows = [["1 año", 365], ["3 años", 1096], ["Desde el inicio", 0]].map(([l, dd]) => {
+    const i0 = dd ? c.dn.findIndex((x) => x >= c.dn[N] - dd) : c.twr.findIndex((_, i) => c.value[i] > 0);
+    if (dd && c.dn[0] > c.dn[N] - dd + 7) return "";
+    const me = Bench.period(c.twr, c.dn, i0, N), bm = Bench.period(cmp.idx, c.dn, i0, N); if (!me || !bm) return "";
+    const v = (r) => (r.annual != null ? r.annual : r.total), dif = v(me) - v(bm);
+    return `<div class="brow"><span>${l}${me.annual != null && !dd ? ` <span class="mute small">(${me.yrs.toLocaleString("es-ES", { maximumFractionDigits: 1 })} años)</span>` : ""}</span><b>${pctTxt(v(me))}</b><b class="mute">${pctTxt(v(bm))}</b><b class="${dif >= 0 ? "pos" : "neg"}">${pctTxt(dif)}</b></div>`;
+  }).join("");
+  const diff = c.value[N] - cmp.same[N];
+  return `<p class="lbl">Comparado con su benchmark</p><div class="card">
+    <p class="mute small">${esc(desc)}${C === "SGD" ? " · en SGD" : ""}</p>
+    <div class="brow head"><span></span><span>Tú</span><span>Benchmark</span><span>Diferencia</span></div>${rows}
+    <p class="hint">Al año cuando el periodo es de más de un año. Cuenta solo cómo lo hicieron tus fondos frente al mercado, no cuándo metiste el dinero.</p>
+    <p class="stat"><span>Si cada aportación hubiera ido al benchmark el mismo día</span><b>${fmtMoney(cmp.same[N], C)}</b></p>
+    <p class="stat"><span>Tú tienes</span><b>${fmtMoney(c.value[N], C)} <span class="${diff >= 0 ? "pos" : "neg"}">(${fmtMoney(diff, C, true)})</span></b></p>
+  </div>`;
+}
+const rangeChips = () => `<div class="chips scroll">${RANGES.map(([k, l]) => `<button type="button" class="chip ${k === posRange ? "on" : ""}" data-prange="${k}" aria-pressed="${k === posRange}">${l}</button>`).join("")}</div>`;
+
 function positionsHtml(a, funds, bal, PX) {
   const g = R4Import.groupSummary(funds), C = a.currency;
   const c = PX ? Bench.curve(funds, PX) : null, w = Bench.weights(funds), cmp = c && Bench.compare(c, w, PX);
   posData = c ? { c, cmp, C } : null; posRange = "all";
   let chart = "";
-  if (c) chart = `<div class="chips scroll">${RANGES.map(([k, l]) => `<button type="button" class="chip ${k === posRange ? "on" : ""}" data-prange="${k}" aria-pressed="${k === posRange}">${l}</button>`).join("")}</div><div id="poswrap">${posChart()}</div>`;
+  if (c) chart = `${rangeChips()}<div id="poswrap">${posChart()}</div>`;
   else {
     const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
     let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
@@ -2800,26 +2827,7 @@ function positionsHtml(a, funds, bal, PX) {
       labelAt: (i) => (i % every === 0 ? `${monthShort(months[i].month)} ${months[i].month.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(months[i].month)),
     }) : "";
   }
-  // Benchmark: what it is made of, returns over 1 and 3 years and since the start, and the same money in it.
-  let bench = "";
-  if (cmp) {
-    const N = c.dn.length - 1, desc = Object.entries(w).filter(([, x]) => x > 0.005).sort((x, y) => y[1] - x[1]).map(([k, x]) => `${Math.round(x * 100)} % ${Bench.NAMES[k] || k}`).join(" · ");
-    const rows = [["1 año", 365], ["3 años", 1096], ["Desde el inicio", 0]].map(([l, dd]) => {
-      const i0 = dd ? c.dn.findIndex((x) => x >= c.dn[N] - dd) : c.twr.findIndex((_, i) => c.value[i] > 0);
-      if (dd && c.dn[0] > c.dn[N] - dd + 7) return "";
-      const me = Bench.period(c.twr, c.dn, i0, N), bm = Bench.period(cmp.idx, c.dn, i0, N); if (!me || !bm) return "";
-      const v = (r) => (r.annual != null ? r.annual : r.total), dif = v(me) - v(bm);
-      return `<div class="brow"><span>${l}${me.annual != null && !dd ? ` <span class="mute small">(${me.yrs.toLocaleString("es-ES", { maximumFractionDigits: 1 })} años)</span>` : ""}</span><b>${pctTxt(v(me))}</b><b class="mute">${pctTxt(v(bm))}</b><b class="${dif >= 0 ? "pos" : "neg"}">${pctTxt(dif)}</b></div>`;
-    }).join("");
-    const diff = c.value[N] - cmp.same[N];
-    bench = `<p class="lbl">Comparado con su benchmark</p><div class="card">
-      <p class="mute small">${esc(desc)}</p>
-      <div class="brow head"><span></span><span>Tú</span><span>Benchmark</span><span>Diferencia</span></div>${rows}
-      <p class="hint">Al año cuando el periodo es de más de un año. Cuenta solo cómo lo hicieron tus fondos frente al mercado, no cuándo metiste el dinero.</p>
-      <p class="stat"><span>Si cada aportación hubiera ido al benchmark el mismo día</span><b>${fmtMoney(cmp.same[N], C)}</b></p>
-      <p class="stat"><span>Tú tienes</span><b>${fmtMoney(c.value[N], C)} <span class="${diff >= 0 ? "pos" : "neg"}">(${fmtMoney(diff, C, true)})</span></b></p>
-    </div>`;
-  }
+  const bench = benchHtml(c, cmp, w, C);
   const byCls = {}; funds.forEach((f) => (byCls[f.cls || ""] = (byCls[f.cls || ""] || 0) + f.value));
   const sorted = [...funds].sort((x, y) => y.value - x.value);
   return `<div class="kpis pkpis">
@@ -2856,7 +2864,9 @@ const enAcc = (g, map) => g.names.map((y) => map?.[y.k]).find(Boolean) || null;
 async function endowusGoals() {
   const en = await DB.get("meta", "endowus"); if (!en?.stmts?.length) return null;
   const M = EndowusImport.merge(en.stmts);
-  M.goals.forEach((g) => (g.accountId = enAcc(g, en.map)));
+  EndowusImport.classify(M.goals, en.stmts);
+  M.goals.forEach((g) => { g.accountId = enAcc(g, en.map); g.w = Bench.proxyOf({ cls: g.cls, name: g.fund || g.name, category: "", area: "" }); g.category = ""; g.area = ""; });
+  M.withFunds = en.stmts.some((x) => x.funds);
   return M;
 }
 
@@ -2961,29 +2971,33 @@ async function enCard(P) {
   const M = await endowusGoals(); if (!M) return "";
   const groups = P.accounts.map((a) => [a, M.goals.filter((g) => g.accountId === a.id)]).filter(([, l]) => l.length);
   if (!groups.length) return "";
-  const line = (name, l, accId) => {
+  const PX = await loadPrices();
+  const diffs = groups.map(([, l]) => enBenchDiff(l, M.asOf, PX)), totDiff = diffs.some((x) => x == null) ? null : diffs.reduce((s, x) => s + x, 0);
+  const line = (name, l, accId, diff) => {
     const s = EndowusImport.groupSummary(l, M.asOf), open = l.filter((g) => g.value > 0).length;
     return `<button class="paccrow" ${accId ? `data-acc="${esc(accId)}"` : "disabled"}><span class="pacc-name"><b>${esc(name)}</b><span class="mute small">${open ? `${open} objetivo${open > 1 ? "s" : ""}` : "sin objetivos abiertos"} · aportado ${fmtMoney(s.cost, "SGD")}</span></span>
-      <span class="pacc-val"><b>${fmtMoney(s.value, "SGD")}</b><span class="small ${s.gain >= 0 ? "pos" : "neg"}">${fmtMoney(s.gain, "SGD", true).replace(" SGD", "")}</span><span class="small mute">${pctTxt(s.xirr)} al año</span></span></button>`;
+      <span class="pacc-val"><b>${fmtMoney(s.value, "SGD")}</b><span class="small ${s.gain >= 0 ? "pos" : "neg"}">${fmtMoney(s.gain, "SGD", true).replace(" SGD", "")}</span><span class="small mute">${pctTxt(s.xirr)} al año</span>${vsBench(diff, "SGD")}</span></button>`;
   };
   const fmtD = parseISO(M.asOf).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
   return `<h3>Endowus · a ${fmtD}</h3>
-    <div class="card list">${groups.map(([a, l]) => line(a.name, l, a.id)).join("")}${groups.length > 1 ? line("Total Endowus", groups.flatMap(([, l]) => l), null) : ""}</div>
+    <div class="card list">${groups.map(([a, l], i) => line(a.name, l, a.id, diffs[i])).join("")}${groups.length > 1 ? line("Total Endowus", groups.flatMap(([, l]) => l), null, totDiff) : ""}</div>
     <p class="hint">Sale de los extractos mensuales. Ganancia = valor − lo aportado; los dividendos que te pagan cuentan como ganancia. Sube cada mes el extracto nuevo para ponerlo al día.</p>`;
 }
 
 // Account sheet for an account with Endowus goals: totals, month-end value vs. money put in, and one row per goal.
-function endowusHtml(a, goals, asOf, bal) {
-  const s = EndowusImport.groupSummary(goals, asOf), C = a.currency;
+function endowusHtml(a, goals, EN, bal, PX) {
+  const asOf = EN.asOf, s = EndowusImport.groupSummary(goals, asOf), C = a.currency;
+  const c = PX ? Bench.monthsCurve(goals, PX, C, asOf) : null, w = Bench.weights(goals), cmp = c && Bench.compare(c, w, PX, C);
+  posData = c ? { c, cmp, C } : null; posRange = "all";
   const months = [...bal].sort((x, y) => x.month.localeCompare(y.month));
   let cum = 0; const put = months.map((b) => (cum += b.flow || 0));
   const n = months.length, every = Math.max(1, Math.ceil(n / 5));
-  const chart = n > 1 ? lineChart("poschart", {
+  const chart = c ? `${rangeChips()}<div id="poswrap">${posChart()}</div>` : n > 1 ? lineChart("poschart", {
     n, cur: C, series: [{ key: "savings", name: "Valor", values: months.map((b) => b.value) }, { key: "prev", name: "Aportado", values: put }],
     labelAt: (i) => (i % every === 0 ? `${monthShort(months[i].month)} ${months[i].month.slice(2, 4)}` : ""), tipTitle: (i) => capFirst(monthLong(months[i].month)),
   }) : "";
   const row = (g) => { const x = EndowusImport.groupSummary([g], asOf), f = g.months[0].month;
-    return `<div class="posrow"><div class="pos-main"><b>${esc(g.name)}</b><span class="mute small">Aportado ${fmtMoney(x.cost, C)} desde ${monthShort(f)} ${f.slice(2, 4)}${g.value ? ` · ${Math.round((g.value / s.value) * 100)} % de la cuenta` : " · cerrado"}</span></div>
+    return `<div class="posrow"><div class="pos-main"><b>${esc(g.name)}</b>${g.fund ? `<span class="mute small">${esc([g.fund, CLS[g.cls]].filter(Boolean).join(" · "))}</span>` : ""}<span class="mute small">Aportado ${fmtMoney(x.cost, C)} desde ${monthShort(f)} ${f.slice(2, 4)}${g.value ? ` · ${Math.round((g.value / s.value) * 100)} % de la cuenta` : " · cerrado"}</span></div>
       <div class="pos-val"><b>${fmtMoney(g.value, C)}</b><span class="small ${x.gain >= 0 ? "pos" : "neg"}">${fmtMoney(x.gain, C, true)}</span>${g.value ? `<span class="small mute">${pctTxt(x.xirr)} al año</span>` : ""}</div></div>`; };
   const open = goals.filter((g) => g.value > 0).sort((x, y) => y.value - x.value), closed = goals.filter((g) => !(g.value > 0));
   return `<div class="kpis pkpis">
@@ -2991,7 +3005,9 @@ function endowusHtml(a, goals, asOf, bal) {
       <div class="kpi"><span class="tl">Ganancia</span><b class="${s.gain >= 0 ? "pos" : "neg"}">${fmtMoney(s.gain, C, true).replace(" " + C, "")}</b></div>
       <div class="kpi"><span class="tl">Al año (TIR)</span><b class="${(s.xirr || 0) >= 0 ? "pos" : "neg"}">${pctTxt(s.xirr)}</b></div></div>
     <p class="hint">Aportado ${fmtMoney(s.cost, C)} · ganancia ${pctTxt(s.cost ? s.gain / s.cost : null)} sobre lo aportado.</p>
-    ${chart ? `<div class="card">${chart}<p class="hint">Valor a fin de mes frente a lo que has ido metiendo (de los extractos de Endowus).</p></div>` : ""}
+    ${chart ? `<div class="card">${chart}<p class="hint">${c ? "Día a día. A fin de cada mes es el valor exacto del extracto; entre medias sigue al índice que se parece a cada objetivo (en SGD), una estimación." : "Valor a fin de mes frente a lo que has ido metiendo (de los extractos de Endowus)."}</p></div>` : ""}
+    ${benchHtml(c, cmp, w, C)}
+    ${EN.withFunds ? "" : `<p class="hint warnline">Vuelve a importar los extractos (el zip) para saber qué fondo hay en cada objetivo: así el índice y el benchmark de cada uno son los correctos.</p>`}
     <p class="lbl">Objetivos</p>
     <div class="card list">${open.map(row).join("")}${closed.length ? closed.map(row).join("") : ""}</div>`;
 }

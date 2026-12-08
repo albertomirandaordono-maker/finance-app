@@ -28,15 +28,15 @@ window.Bench = (() => {
     const t = norm([f.category, f.area, f.name].join(" ")), c = f.cls;
     if (c === "MM" || /monetari/.test(t)) return { estr: 1 };
     if (c === "MX" || /mixto/.test(t)) return { acwi: 0.5, agg: 0.5 };
-    if (c === "RF" || /renta fija|bond|bono/.test(t)) return /emergent/.test(t) ? { embond: 1 } : /corto plazo|short/.test(t) ? { eur13: 1 } : { agg: 1 };
+    if (c === "RF" || /renta fija|bond|bono/.test(t)) return /emergent|emerging|frontier/.test(t) ? { embond: 1 } : /corto plazo|short|united sgd/.test(t) ? { eur13: 1 } : { agg: 1 };
     if (/oro|metales preciosos|gold/.test(t)) return { gold: 1 };
     if (/india/.test(t)) return { india: 1 };
     if (/pacifico|pacific|ex jap/.test(t)) return { pacxj: 1 }; // before Japan: "Pacific ex-Japan"
     if (/japon|japan/.test(t)) return { japan: 1 };
-    if (/pequena|small/.test(t)) return { wsmall: 1 };
+    if (/pequena|small|targeted value/.test(t)) return { wsmall: 1 };
     if (/usa|norteamerica|s p 500|us 500/.test(t)) return { sp500: 1 };
     if (/europa|europe/.test(t)) return { europe: 1 };
-    if (/emergent/.test(t)) return { em: 1 };
+    if (/emergent|emerging/.test(t)) return { em: 1 };
     if (/world|global/.test(t)) return { world: 1 };
     return { acwi: 1 };
   }
@@ -49,10 +49,17 @@ window.Bench = (() => {
     if (c === "RF") return /corto plazo/.test(t) ? { eur13: 1 } : { agg: 1 };
     return { acwi: 1 };
   }
+  // The index ETFs are in euros. For an account in Singapore dollars, unhedged equity moves with the exchange rate too
+  // (EUR/SGD); bonds and money market are taken as hedged to the account's currency, and so are funds that say "hedged".
+  const HEDGED = new Set(["agg", "eur13", "estr", "embond"]);
+  function fxRatio(S, k, d0, d1, cur, hedged) {
+    if (cur !== "SGD" || hedged || HEDGED.has(k)) return 1;
+    const s = S.eursgd; if (!s) return 1; const a = at(s, d0), b = at(s, d1); return a && b ? b / a : 1;
+  }
   // Buy-and-hold value of a blend between two days (ratio), or null if a price is missing.
-  function blendRatio(S, w, d0, d1) {
+  function blendRatio(S, w, d0, d1, cur, hedged) {
     let r = 0;
-    for (const [k, x] of Object.entries(w)) { const s = S[k]; if (!s) return null; const a = at(s, d0), b = at(s, d1); if (a == null || b == null) return null; r += x * (b / a); }
+    for (const [k, x] of Object.entries(w)) { const s = S[k]; if (!s) return null; const a = at(s, d0), b = at(s, d1); if (a == null || b == null) return null; r += x * (b / a) * fxRatio(S, k, d0, d1, cur, hedged); }
     return r;
   }
 
@@ -113,16 +120,17 @@ window.Bench = (() => {
 
   // Benchmark of a group: blend of markets weighted by today's value of each fund, rebalanced daily.
   function weights(funds) {
-    const w = {}, tot = funds.reduce((s, f) => s + (f.value || 0), 0) || 1;
-    funds.forEach((f) => Object.entries(benchOf(f)).forEach(([k, x]) => (w[k] = (w[k] || 0) + (x * (f.value || 0)) / tot)));
+    const w = {}, tot = funds.reduce((s, f) => s + (f.value || 0), 0);
+    const share = (f) => (tot > 0 ? (f.value || 0) / tot : 1 / funds.length); // nothing left today: all count the same
+    funds.forEach((f) => Object.entries(benchOf(f)).forEach(([k, x]) => (w[k] = (w[k] || 0) + x * share(f))));
     return w;
   }
   // Benchmark index on the curve's days, and what the same money put in on the same days would be worth in it.
-  function compare(c, w, S) {
+  function compare(c, w, S, cur) {
     const keys = Object.keys(w).filter((k) => S[k]); if (!c || !keys.length) return null;
     const idx = []; let I = 1;
     c.dn.forEach((d, i) => {
-      if (i) { let r = 0; keys.forEach((k) => { const a = at(S[k], c.dn[i - 1]), b = at(S[k], d); r += w[k] * (a && b ? b / a : 1); }); I *= r / keys.reduce((s, k) => s + w[k], 0); }
+      if (i) { let r = 0; keys.forEach((k) => { const a = at(S[k], c.dn[i - 1]), b = at(S[k], d); r += w[k] * (a && b ? b / a : 1) * fxRatio(S, k, c.dn[i - 1], d, cur); }); I *= r / keys.reduce((s, k) => s + w[k], 0); }
       idx.push(I);
     });
     let u = 0; const same = c.dn.map((_, i) => { u += c.flow[i] / idx[i]; return u * idx[i]; });
@@ -145,6 +153,42 @@ window.Bench = (() => {
       return { ...x, value: Math.round(v * 100) / 100 };
     });
   }
+  // Day-by-day value of goals known only at month ends (Endowus): value at each month end and money in/out that month.
+  // The money of a month is put in on its first trading day (Endowus invests at the start of the month); between two
+  // month ends the value follows the goal's index and is corrected so it lands exactly on the statement's value.
+  // goals: [{ months: [{ month, value, flow }], w: index blend, hedged }], asOf: last statement day.
+  function monthsCurve(goals, S, cur, asOf) {
+    const gl = goals.filter((g) => g.months.length); if (!gl.length) return null;
+    const endOf = (m) => { const [y, mo] = m.split("-").map(Number); return dnum(`${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`); };
+    const first = Math.min(...gl.map((g) => dnum(g.months[0].month + "-01"))), end = dnum(asOf);
+    const td = (S.acwi?.days || []).filter((d) => d >= first && d <= end);
+    const firstTd = (m) => { const d0 = dnum(m + "-01"); return td.find((d) => d >= d0 && d <= endOf(m)) ?? d0; };
+    const grid = new Set(td); grid.add(end);
+    gl.forEach((g) => g.months.forEach((x) => { grid.add(Math.min(endOf(x.month), end)); grid.add(firstTd(x.month)); }));
+    const days = [...grid].sort((a, b) => a - b), N = days.length, pos = new Map(days.map((d, i) => [d, i]));
+    const value = new Array(N).fill(0), flow = new Array(N).fill(0);
+    gl.forEach((g) => {
+      const R = (a, b) => blendRatio(S, g.w, a, b, cur, g.hedged) ?? 1;
+      let prevDay = null, prevVal = 0;
+      g.months.forEach((x) => {
+        const b = Math.min(endOf(x.month), end), fd = firstTd(x.month), a = prevDay ?? fd;
+        const ia = pos.get(a), ib = pos.get(b), fi = pos.get(fd);
+        flow[fi] += x.flow;
+        // Without correction: last month's value moving with the index, plus this month's money from its day.
+        const base = (d) => (d < fd ? prevVal * R(a, d) : (prevVal * R(a, fd) + x.flow) * R(fd, d));
+        const bb = base(b), c = bb > 1 && x.value > 0 ? x.value / bb : null;
+        for (let i = prevDay == null ? ia : ia + 1; i <= ib; i++) {
+          const d = days[i], f = (d - a) / Math.max(1, b - a);
+          value[i] += i === ib ? x.value : Math.max(0, c ? base(d) * Math.pow(c, f) : base(d));
+        }
+        prevDay = b; prevVal = x.value;
+      });
+    });
+    let inv = 0; const invested = flow.map((f) => (inv += f));
+    const twr = []; let idx = 1;
+    days.forEach((d, i) => { if (i && value[i - 1] > 0) idx *= (value[i] - flow[i]) / value[i - 1]; twr.push(idx); });
+    return { days: days.map(diso), dn: days, value, flow, invested, twr };
+  }
   const NAMES = { acwi: "MSCI ACWI (bolsa mundial)", agg: "bonos globales", eur13: "bonos euro 1-3 años", estr: "€STR (monetario)" };
-  return { prep, at, proxyOf, benchOf, navFn, curve, weights, compare, period, monthEnds, dnum, diso, NAMES };
+  return { prep, at, proxyOf, benchOf, navFn, curve, monthsCurve, weights, compare, period, monthEnds, dnum, diso, NAMES };
 })();
