@@ -502,3 +502,5 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 
 .benchsel { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .benchsel select { flex: 1; min-width: 0; }
+.patbtns{margin-top:12px}
+.patbtns .btn{width:100%}

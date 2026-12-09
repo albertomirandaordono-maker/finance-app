@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.9";
+const APP_VERSION = "2.0.0-paso2b.10";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -2181,7 +2181,7 @@ const SUGGESTED_ACCOUNTS = [
   ["Endowus renta fija", "Endowus", "SGD", "invest"], ["Endowus Leo", "Endowus", "SGD", "invest", "Leo"], ["Endowus Mateo", "Endowus", "SGD", "invest", "Mateo"],
   ["Moomoo", "Moomoo", "SGD", "invest"], ["Vivienda Almería", "", "EUR", "property"],
 ];
-let pat = { month: null };
+let pat = { month: null, sub: "resumen" }; // sub: the part of Patrimonio shown (resumen, inversiones, cuentas)
 
 const monthEnd = (ym) => { const today = todayISO(); const e = `${ym}-${pad(daysIn(ym))}`; return e > today ? today : e; };
 
@@ -2299,7 +2299,7 @@ async function viewPatrimonio() {
     };
     const tagTot = {}; P.accounts.forEach((a) => { if (a.tag && sel.acc[a.id]) tagTot[a.tag] = (tagTot[a.tag] || 0) + sel.acc[a.id].base; });
     body = `<div class="kpis pkpis">${kpis.map(([l, v, c]) => `<div class="kpi"><span class="tl">${l}</span><b class="${c}">${v}</b></div>`).join("")}</div>
-      ${sel.stale ? `<p class="hint">${sel.stale === 1 ? "1 cuenta usa" : `${sel.stale} cuentas usan`} el valor de un mes anterior: actualízalas con «Actualizar saldos».</p>` : ""}
+      ${sel.stale ? `<p class="hint">${sel.stale === 1 ? "1 cuenta usa" : `${sel.stale} cuentas usan`} el valor de un mes anterior: actualízalas en Cuentas → «Actualizar saldos».</p>` : ""}
       ${missing.length ? `<p class="hint warnline">Faltan tipos de cambio para ${esc(missing.join(", "))}: esas cuentas no se suman hasta que se descarguen (necesita conexión).</p>` : ""}
       <h3>Evolución</h3><div class="card">${chart}</div>
       <h3>De dónde viene el cambio · ${monthLong(sel.m)}</h3>
@@ -2316,26 +2316,48 @@ async function viewPatrimonio() {
         ${Object.keys(tagTot).length ? `<p class="lbl">Apartados</p>${Object.entries(tagTot).map(([t, v]) => `<div class="pshare"><span>${esc(t)}</span><span></span><b></b><span>${fmtCompact(v)}</span></div>`).join("")}` : ""}</div>`;
   }
   const monthsNav = rows.length > 1 ? `<div class="monthnav pnav"><button class="iconbtn" id="pprev" aria-label="Mes anterior" ${selIdx <= 0 ? "disabled" : ""}>${I.back}</button><b>${capFirst(monthLong(pat.month))}</b><button class="iconbtn" id="pnext" aria-label="Mes siguiente" ${selIdx >= rows.length - 1 ? "disabled" : ""}>${I.chev}</button></div>` : "";
-  const accRows = (kind) => P.accounts.filter((a) => a.kind === kind && !a.archived).map((a) => {
+  const accRows = (kind, only = () => true) => P.accounts.filter((a) => a.kind === kind && !a.archived && only(a)).map((a) => {
     const v = sel?.acc[a.id], lastB = (P.byAcc[a.id] || []).slice(-1)[0];
     return `<button class="paccrow" data-acc="${esc(a.id)}"><span class="pacc-name"><b>${esc(a.name)}</b><span class="mute small">${esc([a.institution, a.tag].filter(Boolean).join(" · ") || KINDS[a.kind])}${a.index ? ` · sigue el ${a.index.series === "ipv-and" ? "precio de la vivienda" : "IPC"}` : lastB ? ` · act. ${monthShort(lastB.month)} ${lastB.month.slice(2, 4)}` : " · sin saldo"}</span></span>
       <span class="pacc-val">${v ? `<b>${fmtMoney(v.local, a.currency)}</b>${a.currency !== B ? `<span class="mute small">${fmtMoney(v.base, B)}</span>` : ""}` : `<span class="mute">—</span>`}</span></button>`;
   }).join("");
-  return `<section class="view wrap"><h2>Patrimonio</h2>
-    <p class="sub">Valor a final de cada mes · en ${B}</p>
-    ${monthsNav}
+  const accList = (kinds) => kinds.map((k) => { const r = accRows(k); return r ? `<p class="lbl">${KINDS[k]}</p><div class="card list">${r}</div>` : ""; }).join("");
+  const SUBS = [["resumen", "Resumen"], ["inversiones", "Inversiones"], ["cuentas", "Cuentas"]];
+  if (!SUBS.some(([k]) => k === pat.sub)) pat.sub = "resumen";
+  const seg = `<div class="seg three subnav" role="tablist">${SUBS.map(([k, l]) => `<button role="tab" data-psub="${k}" aria-selected="${pat.sub === k}">${l}</button>`).join("")}</div>`;
+  let part = "";
+  if (pat.sub === "resumen") part = `${monthsNav}${body}`;
+  else if (pat.sub === "inversiones") {
+    // Platforms with imported detail (Renta 4, Endowus) get their own card; any other investment account is listed below.
+    const r4 = await r4Card(P), en = await enCard(P);
+    const covered = new Set([...((await DB.get("meta", "r4"))?.funds || []).map((f) => f.accountId), ...(((await endowusGoals())?.goals) || []).map((g) => g.accountId)]);
+    const others = accRows("invest", (a) => !covered.has(a.id));
+    const inv = sel?.kinds.invest || 0, invPrev = prevRow?.kinds.invest, invDec = decRow?.kinds.invest;
+    const kp = sel ? [
+      [`Inversiones · ${monthShort(sel.m)} ${sel.m.slice(2, 4)}`, money0(inv), ""],
+      ["Cambio en el mes", invPrev != null ? fmtMoney(inv - invPrev, B, true).replace(" " + B, "") : "—", invPrev != null ? (inv >= invPrev ? "pos" : "neg") : ""],
+      ["En el año", invDec != null ? fmtMoney(inv - invDec, B, true).replace(" " + B, "") : "—", invDec != null ? (inv >= invDec ? "pos" : "neg") : ""],
+    ] : [];
+    part = `${kp.length ? `<div class="kpis pkpis">${kp.map(([l, v, c]) => `<div class="kpi"><span class="tl">${l}</span><b class="${c}">${v}</b></div>`).join("")}</div>
+        ${sel.total ? `<p class="hint">Son el ${Math.round((inv / sel.total) * 100)} % de tu patrimonio. El cambio incluye lo que metiste o sacaste.</p>` : ""}` : ""}
+      ${r4}${en}
+      ${others ? `<h3>${r4 || en ? "Otras inversiones" : "Cuentas de inversión"}</h3><div class="card list">${others}</div>` : ""}
+      ${!r4 && !en && !others ? `<div class="card"><p class="mute">Aún no tienes cuentas de inversión.</p></div>` : ""}
+      <button class="btn full" data-patimp>Importar extractos…</button>`;
+  } else {
+    part = `${monthsNav}
     <button class="btn primary full" id="patupd">Actualizar saldos</button>
-    ${body}
-    ${await r4Card(P)}
-    ${await enCard(P)}
     <h3>Cuentas</h3>
-    ${Object.keys(KINDS).map((k) => { const r = accRows(k); return r ? `<p class="lbl">${KINDS[k]}</p><div class="card list">${r}</div>` : ""; }).join("")}
-    <button class="btn full" id="pataddacc">Añadir cuenta</button>
-    <button class="btn full" id="patr4">Importar fondos de Renta 4</button>
+    ${accList(Object.keys(KINDS))}
+    <div class="row2 patbtns"><button class="btn" id="pataddacc">＋ Añadir cuenta</button><button class="btn" data-patimp>Importar…</button></div>
+    ${P.accounts.some((a) => a.archived) ? `<p class="hint">${P.accounts.filter((a) => a.archived).length} cuenta(s) archivada(s): siguen contando en los meses en que tenían saldo.</p>` : ""}`;
+  }
+  return `<section class="view wrap"><h2>Patrimonio</h2>
+    ${seg}
+    ${part}
+    <input type="file" id="patglfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <input type="file" id="patr4file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
-    <button class="btn full" id="paten">Importar extractos de Endowus</button>
     <input type="file" id="patenfile" accept=".pdf,.zip,application/pdf,application/zip" multiple hidden>
-    ${P.accounts.some((a) => a.archived) ? `<p class="hint">${P.accounts.filter((a) => a.archived).length} cuenta(s) archivada(s): siguen contando en los meses en que tenían saldo.</p>` : ""}
   </section>`;
 }
 
@@ -2356,6 +2378,12 @@ function bindPatrimonio() {
   $("#pprev") && ($("#pprev").onclick = () => { pat.month = shiftMonth(pat.month, -1); render(); });
   $("#pnext") && ($("#pnext").onclick = () => { pat.month = shiftMonth(pat.month, 1); render(); });
   $$("[data-acc]").forEach((b) => (b.onclick = () => openAccountSheet(b.dataset.acc)));
+  $$("[data-psub]").forEach((b) => (b.onclick = () => { if (pat.sub === b.dataset.psub) return; pat.sub = b.dataset.psub; render(); window.scrollTo(0, 0); }));
+  // One "Importar…" button for every kind of file: a sheet to pick which.
+  $$("[data-patimp]").forEach((b) => (b.onclick = async () => {
+    const k = await sheet("¿Qué quieres importar?", [{ key: "r4", label: "Fondos de Renta 4 (Excel)" }, { key: "en", label: "Extractos de Endowus (PDF o zip)" }, { key: "gl", label: "Histórico de patrimonio (Excel)" }]);
+    if (k) $({ r4: "#patr4file", en: "#patenfile", gl: "#patglfile" }[k]).click();
+  }));
   $("#patr4") && ($("#patr4").onclick = () => $("#patr4file").click());
   $("#patr4file") && ($("#patr4file").onchange = (e) => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) openR4Import(fs); });
   $("#paten") && ($("#paten").onclick = () => $("#patenfile").click());
