@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.10";
+const APP_VERSION = "2.0.0-paso2b.11";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -274,6 +274,11 @@ async function viewSettings() {
       ${[["light", "Claro"], ["dark", "Oscuro"], ["auto", "Automático"]].map(([k, l]) => `<button role="tab" data-theme-pick="${k}" aria-selected="${(S.theme || "light") === k}">${l}</button>`).join("")}
     </div>
 
+    <h3>Al abrir la app</h3>
+    <div class="card">
+      <label class="checkrow"><input type="checkbox" id="quickadd" ${S.quickAdd !== false ? "checked" : ""}><span>Empezar con un gasto nuevo<span class="mute small">Al abrir la app (o volver a ella tras unos minutos) va a Entrada con un gasto nuevo listo: toca el importe y escribe.</span></span></label>
+    </div>
+
     <h3>Sonidos</h3>
     <div class="card">
       <div class="seg" role="tablist">${[[true, "Activados"], [false, "Desactivados"]].map(([v, l]) => `<button role="tab" data-sound="${v}" aria-selected="${(S.sound !== false) === v}">${l}</button>`).join("")}</div>
@@ -362,6 +367,7 @@ function applyTheme() {
 }
 
 function bindSettings() {
+  $("#quickadd") && ($("#quickadd").onchange = async (e) => { S.quickAdd = e.target.checked; await saveSettings(); });
   $$("[data-sound]").forEach((b) => (b.onclick = async () => { S.sound = b.dataset.sound === "true"; Sound.setEnabled(S.sound); await saveSettings(); if (S.sound) Sound.play("tab"); render(); }));
   $("#sndsilent") && ($("#sndsilent").onchange = async (e) => { S.soundSilent = e.target.checked; Sound.setIgnoreSilent(S.soundSilent); await saveSettings(); Sound.play("expense", true); });
   $$("[data-sndkind]").forEach((s) => (s.onchange = async () => { const k = s.dataset.sndkind; Sound.choose(k, s.value); if (k === "tab") S.sndTab = s.value; else if (k === "income") S.sndInc = s.value; else S.sndBtn = s.value; await saveSettings(); Sound.preview(k, s.value); }));
@@ -3295,6 +3301,15 @@ async function render() {
   scrollTo(0, y);
 }
 
+// "Empezar con un gasto nuevo": go to Entrada, this month, and open a new expense, unless something is already open.
+const QUICK_AFTER = 3 * 60 * 1000;
+async function quickAdd() {
+  if (S.quickAdd === false || $("#form").open || $("#sheet").open) return;
+  const cur = todayISO().slice(0, 7);
+  if (route() !== "entrada" || month !== cur) { month = cur; if (location.hash !== "#entrada") { location.hash = "#entrada"; await new Promise((r) => setTimeout(r, 0)); } await render(); }
+  openTxForm({ type: "expense" });
+}
+
 async function start() {
   $("#tabs").innerHTML = TABS.map(([k, label]) => `<a href="#${k}" data-r="${k}">${I[k]}<span>${label}</span></a>`).join("");
   $("#gear").innerHTML = I.gear;
@@ -3319,7 +3334,14 @@ async function start() {
   // Ask the browser not to evict our data under storage pressure.
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   addEventListener("hashchange", render);
-  render();
+  await render();
+  quickAdd();
+  // Back to the app after a few minutes away counts as opening it again.
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > QUICK_AFTER) quickAdd();
+  });
   // Fetch new exchange rates in the background; redraw when they arrive.
   syncFx().then((changed) => changed && render());
 }
