@@ -504,3 +504,6 @@ dialog.formdlg::backdrop{background:rgb(0 0 0/.35)}
 .benchsel select { flex: 1; min-width: 0; }
 .patbtns{margin-top:12px}
 .patbtns .btn{width:100%}
+.dayh{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.dayh .daytot{text-transform:none;letter-spacing:0;font-size:14px;font-weight:700;color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dayh .daytot.pos{color:var(--acc)}

@@ -2,7 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const APP_VERSION = "2.0.0-paso2b.11";
+const APP_VERSION = "2.0.0-paso2b.12";
 
 /* ---------- currencies (the ones the ECB publishes daily rates for) ---------- */
 const CURRENCIES = {
@@ -608,7 +608,9 @@ async function viewEntrada() {
   const later = isNow ? tx.filter((t) => t.date > today).reverse() : [];
   const groupDays = (list) => { const out = []; list.forEach((t) => { const last = out[out.length - 1]; if (last && last.date === t.date) last.items.push(t); else out.push({ date: t.date, items: [t] }); }); return out; };
   const days = groupDays(isNow ? tx.filter((t) => t.date <= today) : tx);
-  const dayHtml = (d) => `<h3>${d.date === today ? "Hoy · " : ""}${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</h3>
+  // Each day's header carries its total in the base currency: income − expenses (so a day of spending shows in minus).
+  const dayTot = (d) => { const v = d.items.reduce((s, t) => s + (toBase(t) ?? 0) * (t.type === "income" ? 1 : -1), 0); return `<span class="daytot ${v > 0 ? "pos" : ""}">${fmtMoney(v, B, true)}</span>`; };
+  const dayHtml = (d) => `<h3 class="dayh"><span>${d.date === today ? "Hoy · " : ""}${parseISO(d.date).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}</span>${dayTot(d)}</h3>
       <div class="card list">${d.items.map((t) => txRow(t, "", t.date > today)).join("")}</div>`;
   const laterNet = later.reduce((s, t) => s + (toBase(t) ?? 0) * (t.type === "income" ? 1 : -1), 0);
   return `<section class="view wrap">
